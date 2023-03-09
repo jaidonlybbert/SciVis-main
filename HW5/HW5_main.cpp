@@ -46,8 +46,6 @@ int g_num_verts;
 int g_mesh_size;
 int g_isoline_size;
 
-
-
 // Global vars
 // Camera coordinates
 float g_cam_x = 0.0;
@@ -62,7 +60,7 @@ glm::mat4 g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
 // Model matrix initialized as identity
 glm::mat4 g_modelMTX(1.0f);
 // Projection matrix initialized as identity
-glm::mat4 g_projMTX(1.0f);
+glm::mat4 g_projMTX = glm::ortho<GLfloat>(-1, 1, -1, 1, -1, 3);
 // Enums
 GLenum gl_polygon_mode = GL_FILL;
 GLuint g_vao;
@@ -74,7 +72,9 @@ GLuint mytex;
 
 struct line {
 	point3 a;
+	GLfloat color_a;
 	point3 b;
+	GLfloat color_b;
 };
 
 struct isoline {
@@ -84,12 +84,15 @@ struct isoline {
 
 struct triangle {
 	point3 a;
+	GLfloat sample_a;
 	point3 b;
+	GLfloat sample_b;
 	point3 c;
+	GLfloat sample_c;
 };
 
 struct trimesh {
-	unsigned int size;
+	unsigned int size; // bytes
 	triangle* triangles;
 };
 
@@ -148,7 +151,7 @@ public:
 
 		this->pointDim.bytes = depth * height * width * sizeof(point3);
 		this->sampleDim.bytes = depth * height * width * sizeof(GLfloat);
-		this->cellDim.bytes = depth * height * width * sizeof(cell2d);
+		this->cellDim.bytes = (depth-1) * (height-1) * (width-1) * sizeof(cell2d);
 
 		// Loads points & samples from file
 		loadRaw(filename);
@@ -179,6 +182,14 @@ public:
 			mesh->triangles[triangle_idx+1].a = *this->cells[i].vertex_a;
 			mesh->triangles[triangle_idx+1].b = *this->cells[i].vertex_b;
 			mesh->triangles[triangle_idx+1].c = *this->cells[i].vertex_c;
+
+			mesh->triangles[triangle_idx].sample_a = this->cells[i].sample_a;
+			mesh->triangles[triangle_idx].sample_b = this->cells[i].sample_c;
+			mesh->triangles[triangle_idx].sample_c = this->cells[i].sample_d;
+
+			mesh->triangles[triangle_idx + 1].sample_a = this->cells[i].sample_a;
+			mesh->triangles[triangle_idx + 1].sample_b = this->cells[i].sample_b;
+			mesh->triangles[triangle_idx + 1].sample_c = this->cells[i].sample_c;
 		}
 	}
 
@@ -235,7 +246,7 @@ public:
 					GLint edge1 = ms_a2iLineConnectionTable[vFlag][i];
 					GLint edge2 = ms_a2iLineConnectionTable[vFlag][i + 1];
 					if (edge1 == -1) break;
-					line l = { eInterp[edge1], eInterp[edge2] };
+					line l = { eInterp[edge1], -1.f, eInterp[edge2], -1.f};
 					line_mesh->lines[isolineLineCount] = l;
 					isolineLineCount += 1;
 				}
@@ -353,11 +364,65 @@ private:
 	}
 };
 
+GLuint ms_vao;
+GLuint ms_trimesh_vbo;
+GLuint ms_isoline_vbo;
+
+class Buffer {
+public:
+
+
+	Buffer(trimesh* gridSlice, isoline* isoLine) {
+		glGenVertexArrays(1, &ms_vao);
+		glBindVertexArray(ms_vao);
+
+		glGenBuffers(1, &ms_trimesh_vbo);
+		glGenBuffers(1, &ms_isoline_vbo);
+
+		init_trimesh(gridSlice);
+		init_isoLine(isoLine);
+	}
+
+	static void reset_trimesh_ptrs() {
+		// Initialize the vertex position attribute dynamically from the vertex shader variable name
+		GLuint loc = glGetAttribLocation(g_ProgramID, "vPosition");
+		glEnableVertexAttribArray(loc);
+		glVertexAttribPointer(loc, 3, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0); // use interleaved stride
+
+		GLuint clr = glGetAttribLocation(g_ProgramID, "vScalar");
+		glEnableVertexAttribArray(clr);
+		glVertexAttribPointer(clr, 1, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(3 * sizeof(float))); // interleaved stride & offset
+	}
+
+	static void reset_isoline_ptrs() {
+		GLuint loc = glGetAttribLocation(g_ProgramID, "vPosition");
+		glEnableVertexAttribArray(loc);
+		glVertexAttribPointer(loc, 3, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0);
+
+		GLuint clr = glGetAttribLocation(g_ProgramID, "vScalar");
+		glEnableVertexAttribArray(clr);
+		glVertexAttribPointer(clr, 1, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(3 * sizeof(float))); // interleaved stride & offset
+	}
+
+	static void init_trimesh(trimesh* gridSlice) {
+		glBindBuffer(GL_ARRAY_BUFFER, ms_trimesh_vbo);
+		glBufferData(GL_ARRAY_BUFFER, gridSlice->size, gridSlice->triangles, GL_STATIC_DRAW);
+	}
+
+	static void init_isoLine(isoline* isoLine) {
+		// Initialize isoline buffer
+		glBindBuffer(GL_ARRAY_BUFFER, ms_isoline_vbo);
+		glBufferData(GL_ARRAY_BUFFER, isoLine->size, isoLine->lines, GL_STATIC_DRAW);
+	}
+};
+
+
 class App {
 public:
 	UniformGrid* grid;
 	isoline isoLineMesh;
 	trimesh gridMesh;
+	Buffer* buffer;
 
 	GLFWwindow* window;  // encapsulates both window and context
 
@@ -370,6 +435,9 @@ public:
 
 		glEnable(GL_DEPTH_TEST);
 		glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE); // = just explicitly use the DEFAULTS!
+
+		// Create buffer
+		this->buffer = new Buffer(&gridMesh, &isoLineMesh);
 	}
 
 	int init_window() {
@@ -402,38 +470,11 @@ public:
 		}
 	}
 
-	static void update_buffer(GLuint* vao) {
-		// Create a vertex array object
-		glGenVertexArrays(1, vao);
-		glBindVertexArray(*vao);
-
-		// Create and initialize a vertex buffer object using separate SoA buffer
-		GLuint vbo;
-		glGenBuffers(1, &vbo);
-		glBindBuffer(GL_ARRAY_BUFFER, vbo);
-
-		glBufferData(GL_ARRAY_BUFFER, g_mesh_size * sizeof(vertatt), vData, GL_STATIC_DRAW);
-
-		// Initialize the vertex position attribute dynamically from the vertex shader variable name
-		GLuint loc = glGetAttribLocation(g_ProgramID, "vPosition");
-		glEnableVertexAttribArray(loc);
-		glVertexAttribPointer(loc, 3, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0); // use interleaved stride
-
-		GLuint clr = glGetAttribLocation(g_ProgramID, "vScalar");
-		glEnableVertexAttribArray(clr);
-		glVertexAttribPointer(clr, 1, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(3 * sizeof(float))); // interleaved stride & offset
-
-		glBindVertexArray(0); // unbind
-	}
-
-
-	void init_shaders(GLuint* vao)
+	void init_shaders()
 	{
 		CShader myShaderWrap("..\\shaders\\vertMarchingSquares.glsl", "..\\shaders\\fragMarchingSquares.glsl");
 
 		g_ProgramID = myShaderWrap.getProgram();
-
-		update_buffer(vao);
 
 		myShaderWrap.use();
 	}
@@ -443,8 +484,7 @@ public:
 		{
 			glClearColor(0.0f, 0.4f, 0.6f, 1.0f);
 			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL); // TODO: moved into render loop since interactive now.
-
+			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL); 
 
 			// get uniform locations & set uniforms in shader program and pass the model/view/proj matrices to shader
 			GLuint M_loc = glGetUniformLocation(g_ProgramID, "model");
@@ -455,9 +495,16 @@ public:
 			glUniformMatrix4fv(M_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_modelMTX);
 			glUniformMatrix4fv(V_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_viewMTX);
 			glUniformMatrix4fv(P_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_projMTX);
+			
 
-			glBindVertexArray(g_vao); // since we only have a single VAO there's no need to (un)bind it every time, but we'll do so to demo good habits
-			glDrawArrays(GL_TRIANGLES, 0, g_mesh_size); // draw the points
+			glBindVertexArray(ms_vao); // since we only have a single VAO there's no need to (un)bind it every time, but we'll do so to demo good habits
+			glBindBuffer(GL_ARRAY_BUFFER, ms_trimesh_vbo);
+			buffer->reset_trimesh_ptrs();
+			glDrawArrays(GL_TRIANGLES, 0, gridMesh.size); // draw the points
+
+			glBindBuffer(GL_ARRAY_BUFFER, ms_isoline_vbo);
+			buffer->reset_isoline_ptrs();
+			glDrawArrays(GL_LINES, 0, isoLineMesh.size);
 			glBindVertexArray(0);
 			glFlush();
 
@@ -602,7 +649,7 @@ public:
 		printf("\n");
 
 		if (BOOL_HOST_TRANSFORM) {
-			update_buffer(&g_vao);
+			//update_buffer(&g_vao, );
 		}
 	}
 
@@ -614,11 +661,14 @@ public:
 };
 
 
+
+
+
 int main(int argc, char** argv)
 {
 	App* app = new App();
 
-	app->init_shaders(&g_vao);
+	app->init_shaders();
 
 	// main render loop
 	app->run();

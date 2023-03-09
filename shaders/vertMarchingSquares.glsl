@@ -5,6 +5,7 @@ layout (location = 1) in float vScalar;
 
 out vec4 fragCoord;
 out float fragScalar;
+flat out int lineOrMesh;
 
 // MVP transforms
 uniform mat4 model;
@@ -14,8 +15,18 @@ uniform mat4 proj;
 void main()
 {
 
-	// Position and normal calculations
-    gl_Position = proj * model * view * vec4(vPosition, 1.0); // see how we directly give a vec3 to vec4's constructor 
+	fragCoord = gl_Position;
+
+	if (vScalar < 0) {
+		// Position and normal calculations
+		gl_Position = proj * view * model * (vec4(vPosition, 1.0) + vec4(0, 0, 0.2, 0));
+		lineOrMesh = 1;
+	}
+	else {
+		// Position and normal calculations
+		gl_Position = proj * view * model * vec4(vPosition, 1.0);
+		lineOrMesh = 0;
+	}
 
 	fragCoord = gl_Position;
 	fragScalar = vScalar;
