@@ -26,7 +26,7 @@
 #define BOOL_HOST_TRANSFORM false
 #define COMPOSITE_TRANSFORM true
 // Input refers to specifying specific angles for rotation, rather than default 45 degrees
-#define ENABLE_INPUT false
+#define ENABLE_INPUT true
 
 const GLuint SCR_WIDTH = 800;
 const GLuint SCR_HEIGHT = 800;
@@ -416,6 +416,8 @@ public:
 	}
 };
 
+bool g_recalculate_isoline = false;
+float g_isovalue = 0;
 
 class App {
 public:
@@ -479,7 +481,7 @@ public:
 		myShaderWrap.use();
 	}
 
-	void run() {
+	void run_marching_squares() {
 		while (!glfwWindowShouldClose(window))
 		{
 			glClearColor(0.0f, 0.4f, 0.6f, 1.0f);
@@ -495,7 +497,12 @@ public:
 			glUniformMatrix4fv(M_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_modelMTX);
 			glUniformMatrix4fv(V_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_viewMTX);
 			glUniformMatrix4fv(P_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_projMTX);
-			
+
+			if (g_recalculate_isoline) {
+				g_recalculate_isoline = false;
+				this->grid->MarchSquares(&isoLineMesh, 128, g_isovalue);
+				this->buffer->init_isoLine(&isoLineMesh);
+			}
 
 			glBindVertexArray(ms_vao); // since we only have a single VAO there's no need to (un)bind it every time, but we'll do so to demo good habits
 			glBindBuffer(GL_ARRAY_BUFFER, ms_trimesh_vbo);
@@ -644,6 +651,24 @@ public:
 				}
 			}
 			break;
+		case GLFW_KEY_I:
+			if (action == GLFW_PRESS) {
+				float inputIsoVal;
+				if (ENABLE_INPUT) {
+					std::cout << "Input isovalue: ";
+					std::cin >> inputIsoVal;
+
+					if (inputIsoVal > 0 && inputIsoVal < 1.0) {
+						g_recalculate_isoline = true;
+						g_isovalue = inputIsoVal;
+						printf("%.2f entered\n", inputIsoVal);
+					}
+					else {
+						printf("Invalid input: isovalue must be between 0-1\n");
+					}
+				}
+			}
+			break;
 		}
 
 		printf("\n");
@@ -671,7 +696,7 @@ int main(int argc, char** argv)
 	app->init_shaders();
 
 	// main render loop
-	app->run();
+	app->run_marching_squares();
 
 	glfwTerminate();
 	return 0;
