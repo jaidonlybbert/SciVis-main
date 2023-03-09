@@ -17,6 +17,8 @@
 #include  <shaderWrapper.h>
 #include "../shared/DDSLoader.h"
 #include "../shared/Loader.h"
+#include "../shared/MarchingSquaresCubes_DataTables.h"
+//#include "buffer.h"
 
 // Define a helpful macro for handling offsets into buffer objects
 #define BUFFER_OFFSET( offset )   ((GLvoid*) (offset))
@@ -29,7 +31,7 @@
 const GLuint SCR_WIDTH = 800;
 const GLuint SCR_HEIGHT = 800;
 
-uint8_t colormap[128];
+unsigned char colormap[384];
 
 typedef glm::vec3 point3;
 
@@ -38,69 +40,13 @@ struct vertatt {
 	GLfloat scalar;
 };
 vertatt* vData;
+vertatt* vIsoline;
 
-// Canonical Cube Model - with vertex positions (x,y,z) followed by color (r,g,b)
-float can_cube_verts_cols[] = {
-	//+Z, Red
-	-1.0f, -1.0f, 1.0f,	1.0, 0.0, 0.0,// v0
-	1.0f, -1.0f, 1.0f,	1.0, 0.0, 0.0,// v1
-	1.0f, 1.0f, 1.0f,	1.0, 0.0, 0.0,// v2  (MAX)
+int g_num_verts;
+int g_mesh_size;
+int g_isoline_size;
 
-	-1.0f, -1.0f, 1.0f,	1.0, 0.0, 0.0,// v0
-	1.0f, 1.0f, 1.0f,	1.0, 0.0, 0.0,// v2  (MAX)
-	-1.0f, 1.0f, 1.0f,	1.0, 0.0, 0.0,// v3
-	//+X, Green
-	1.0f, -1.0f, 1.0f,	0.0, 1.0, 0.0,// v1
-	1.0f, -1.0f, -1.0f,	0.0, 1.0, 0.0,// v4
-	1.0f, 1.0f, -1.0f,	0.0, 1.0, 0.0,// v7
 
-	1.0f, -1.0f, 1.0f,	0.0, 1.0, 0.0,// v1
-	1.0f, 1.0f, -1.0f,	0.0, 1.0, 0.0,// v7
-	1.0f, 1.0f, 1.0f,	0.0, 1.0, 0.0,// v2  (MAX)
-	//+Y, Blue
-	-1.0f, 1.0f, 1.0f,	0.0, 0.0, 1.0,// v3
-	1.0f, 1.0f, 1.0f,	0.0, 0.0, 1.0,// v2  (MAX)
-	1.0f, 1.0f, -1.0f,	0.0, 0.0, 1.0,// v7
-
-	-1.0f, 1.0f, 1.0f,	0.0, 0.0, 1.0,// v3
-	1.0f, 1.0f, -1.0f,	0.0, 0.0, 1.0,// v7
-	-1.0f, 1.0f, -1.0f,	0.0, 0.0, 1.0,// v6
-	//-Z, yellow
-	1.0f, -1.0f, -1.0f,	1.0, 1.0, 0.0,// v4
-	-1.0f, -1.0f, -1.0f,1.0, 1.0, 0.0,// v5 (min)
-	-1.0f, 1.0f, -1.0f,	1.0, 1.0, 0.0,// v6
-
-	1.0f, -1.0f, -1.0f,	1.0, 1.0, 0.0,// v4
-	-1.0f, 1.0f, -1.0f,	1.0, 1.0, 0.0,// v6
-	1.0f, 1.0f, -1.0f,	1.0, 1.0, 0.0,// v7
-	//-X, Purple
-	-1.0f, -1.0f, -1.0f,1.0, 0.0, 1.0,// v5 (min)
-	-1.0f, -1.0f, 1.0f,	1.0, 0.0, 1.0,// v0
-	-1.0f, 1.0f, 1.0f,	1.0, 0.0, 1.0,// v3
-
-	-1.0f, -1.0f, -1.0f,1.0, 0.0, 1.0,// v5 (min)
-	-1.0f, 1.0f, 1.0f,	1.0, 0.0, 1.0,// v3
-	-1.0f, 1.0f, -1.0f,	1.0, 0.0, 1.0,// v6
-
-	//-Y, light-blue
-	-1.0f, -1.0f, 1.0f,0.0, 1.0, 1.0,// v0
-	-1.0f, -1.0f, -1.0f,0.0, 1.0, 1.0,// v5 (min)
-	1.0f, -1.0f, -1.0f,	0.0, 1.0, 1.0,// v4
-
-	-1.0f, -1.0f, 1.0f,	0.0, 1.0, 1.0,// v0
-	1.0f, -1.0f, -1.0f,	0.0, 1.0, 1.0,// v4
-	1.0f, -1.0f, 1.0f,	0.0, 1.0, 1.0// v1
-};
-
-float can_cube_verts_cols_transformed[7 * 3 * 12];
-
-// Define framebuffer callback function
-// HERE
-// GLFW Callback function
-void framebuffer_size_callback(GLFWwindow* window, int width, int height)
-{
-	glViewport(0, 0, width, height);
-}
 
 // Global vars
 // Camera coordinates
@@ -123,363 +69,559 @@ GLuint g_vao;
 GLint g_ProgramID;
 bool g_perspective_toggle = false;
 
-// Applies C = PVM matrix to cube
-void h_transform_cube_composite() {
-	glm::mat4 g_compositeMTX(1.0f);
-	g_compositeMTX = g_projMTX * g_viewMTX * g_modelMTX;
-	// View transformation
-	for (int i = 0; i < 36; i++) { // Iterate over vertices
-		glm::vec4 temp_cube(can_cube_verts_cols[i * 6], can_cube_verts_cols[i * 6 + 1], can_cube_verts_cols[i * 6 + 2], 1.0);
-		temp_cube = g_compositeMTX * temp_cube;
+GLuint mytex;
 
-		// Copy transformed vertex data to transformed cube array
-		for (int j = 0; j < 4; j++) {
-			can_cube_verts_cols_transformed[i * 7 + j] = temp_cube[j];
-		}
 
-		// Copy color data from old cube array to transformed cube array
-		for (int k = 4; k < 7; k++) {
-			can_cube_verts_cols_transformed[i * 7 + k] = can_cube_verts_cols[i * 6 + k - 1];
+struct line {
+	point3 a;
+	point3 b;
+};
+
+struct isoline {
+	unsigned int size; // bytes
+	line* lines;
+};
+
+struct triangle {
+	point3 a;
+	point3 b;
+	point3 c;
+};
+
+struct trimesh {
+	unsigned int size;
+	triangle* triangles;
+};
+
+struct cell2d {
+	/*
+	* Cells are made up of 4 points stored in memory
+	*/
+	GLfloat sample_a;
+	GLfloat sample_b;
+	GLfloat sample_c;
+	GLfloat sample_d;
+	point3* vertex_a;
+	point3* vertex_b;
+	point3* vertex_c;
+	point3* vertex_d;
+};
+
+struct dim {
+	// Describes dimensions of data in memory
+	unsigned int z; // slowest changing index
+	unsigned int y; // 2nd slowest changing index
+	unsigned int x; // fastest changing index
+	unsigned int bytes; // number of bytes
+};
+
+class UniformGrid {
+public:
+	/*
+	* Dataset consists of points, cells, samples, and basis functions
+	*
+	* Points are 3D coordinates stored in row-major
+	* 
+	* Cells are groups of pointers to Points (4 for 2D cells, 8 for 3D cells)
+	*
+	* Basis functions are implemented by OpenGL
+	*/
+	dim pointDim;
+	dim sampleDim;
+	dim cellDim;
+	cell2d* cells;             // Array of cells
+	point3* points;            // Array of points
+	GLfloat* samples;          // Array of samples for each point sample_i = f(point_i)
+
+	UniformGrid(const char* filename, GLuint depth, GLuint height, GLuint width) {
+		this->pointDim.z = depth;
+		this->pointDim.y = height;
+		this->pointDim.x = width;
+
+		this->sampleDim.z = depth;
+		this->sampleDim.y = height;
+		this->sampleDim.x = width;
+
+		this->cellDim.z = depth - 1;
+		this->cellDim.y = height - 1;
+		this->cellDim.x = width - 1;
+
+		this->pointDim.bytes = depth * height * width * sizeof(point3);
+		this->sampleDim.bytes = depth * height * width * sizeof(GLfloat);
+		this->cellDim.bytes = depth * height * width * sizeof(cell2d);
+
+		// Loads points & samples from file
+		loadRaw(filename);
+		// Create cell array
+		generate2DCellSlice(128);
+	}
+
+	void generateTriMesh(trimesh* mesh, unsigned int slice) {
+		/*
+		* Triangulated mesh of one slice of the data
+		* 
+		* Vertices only: 2 triangles per cell
+		*/
+
+		int cell_count = this->cellDim.x * this->cellDim.y;
+		mesh->size = cell_count * 2 * sizeof(triangle);
+		mesh->triangles = (triangle*)malloc(mesh->size);
+		assert(mesh->triangles != NULL);
+
+		int triangle_idx = 0;
+		for (int i = 0; i < cell_count; i++) {
+			triangle_idx = i * 2;
+			assert(triangle_idx + 1 < cell_count * 2);
+			mesh->triangles[triangle_idx].a = *this->cells[i].vertex_a;
+			mesh->triangles[triangle_idx].b = *this->cells[i].vertex_c;
+			mesh->triangles[triangle_idx].c = *this->cells[i].vertex_d;
+
+			mesh->triangles[triangle_idx+1].a = *this->cells[i].vertex_a;
+			mesh->triangles[triangle_idx+1].b = *this->cells[i].vertex_b;
+			mesh->triangles[triangle_idx+1].c = *this->cells[i].vertex_c;
 		}
 	}
-}
 
-// Applies MVP transforms to cube
-void h_transform_cube_sequential() {
-	// View transformation
-	for (int i = 0; i < 36; i++) { // Iterate over vertices
-		glm::vec4 temp_cube(can_cube_verts_cols[i * 6], can_cube_verts_cols[i * 6 + 1], can_cube_verts_cols[i * 6 + 2], 1.0);
-		temp_cube = g_modelMTX * temp_cube;
-		temp_cube = g_viewMTX * temp_cube;
-		temp_cube = g_projMTX * temp_cube;
+	void MarchSquares(isoline* line_mesh, unsigned int slice, GLfloat isovalue) {
+		// Allocate oversised array for iso line mesh (resized later)
+		line_mesh->size = this->cellDim.x * this->cellDim.y * 2 * sizeof(line);
+		line_mesh->lines = (line*)malloc(line_mesh->size);
 
-		// Copy transformed vertex data to transformed cube array
-		for (int j = 0; j < 4; j++) {
-			can_cube_verts_cols_transformed[i * 7 + j] = temp_cube[j];
+		int isolineLineCount = 0;
+		for (int row = 0; row < this->cellDim.y; row++) {
+			for (int col = 0; col < this->cellDim.x; col++) {
+				int cell_idx = row * this->cellDim.x + col;
+
+				cell2d c = this->cells[cell_idx];
+
+				uint8_t vFlag = 0;
+
+				if (c.sample_a >= isovalue) {
+					vFlag |= 0x1;
+				}
+				if (c.sample_b >= isovalue) {
+					vFlag |= 0x2;
+				}
+				if (c.sample_c >= isovalue) {
+					vFlag |= 0x4;
+				}
+				if (c.sample_d >= isovalue) {
+					vFlag |= 0x8;
+				}
+
+				uint8_t eFlag = ms_aiRectEdgeFlags[vFlag];
+				point3 eInterp[4];
+				GLfloat alpha = 0;
+
+				if (eFlag && 0x1) {
+					alpha = (c.sample_b - isovalue) / (c.sample_b - c.sample_a);
+					eInterp[0] = *c.vertex_a * alpha + *c.vertex_b * (1 - alpha);
+				}
+				if (eFlag && 0x2) {
+					alpha = (c.sample_c - isovalue) / (c.sample_c - c.sample_b);
+					eInterp[1] = *c.vertex_b * alpha + *c.vertex_c * (1 - alpha);
+				}
+				if (eFlag && 0x4) {
+					alpha = (c.sample_d - isovalue) / (c.sample_d - c.sample_c);
+					eInterp[2] = *c.vertex_c * alpha + *c.vertex_d * (1 - alpha);
+				}
+				if (eFlag && 0x8) {
+					alpha = (c.sample_a - isovalue) / (c.sample_a - c.sample_d);
+					eInterp[3] = *c.vertex_d * alpha + *c.vertex_a * (1 - alpha);
+				}
+
+				// Count line in the isoline to allocate correct memory size
+				for (int i = 0; i < 6; i += 2) {
+					GLint edge1 = ms_a2iLineConnectionTable[vFlag][i];
+					GLint edge2 = ms_a2iLineConnectionTable[vFlag][i + 1];
+					if (edge1 == -1) break;
+					line l = { eInterp[edge1], eInterp[edge2] };
+					line_mesh->lines[isolineLineCount] = l;
+					isolineLineCount += 1;
+				}
+			}
 		}
 
-		// Copy color data from old cube array to transformed cube array
-		for (int k = 4; k < 7; k++) {
-			can_cube_verts_cols_transformed[i * 7 + k] = can_cube_verts_cols[i * 6 + k - 1];
-		}
+		// Shrink isoline array to correct size
+		line_mesh->size = isolineLineCount * sizeof(line);
+		line_mesh->lines = (line*)realloc(line_mesh->lines, line_mesh->size);
 	}
-}
 
-void update_buffer(GLuint* vao) {
-	// Create a vertex array object
-	glGenVertexArrays(1, vao);
-	glBindVertexArray(*vao);
+private:
+	void loadRaw(const char* filename) {
+		DDSLoader* ddsLoad = new DDSLoader();
 
-	// Create and initialize a vertex buffer object using separate SoA buffer
-	GLuint vbo;
-	glGenBuffers(1, &vbo);
-	glBindBuffer(GL_ARRAY_BUFFER, vbo);
+		unsigned int source_bytes;
+		uint8_t* rawData = ddsLoad->readRAWfile(filename, &source_bytes);
+		this->sampleDim.bytes = source_bytes * sizeof(GLfloat);
+		this->points = (point3*)malloc(this->pointDim.bytes);
+		this->samples = (GLfloat*)malloc(this->sampleDim.bytes);
 
-	glBufferData(GL_ARRAY_BUFFER, sizeof(vData), &vData, GL_STATIC_DRAW);
+		uint8_t min;
+		uint8_t max;
+		findSliceExtrema(128, rawData, &min, &max);
 
-	// Initialize the vertex position attribute dynamically from the vertex shader variable name
-	GLuint loc = glGetAttribLocation(g_ProgramID, "vPosition");
-	glEnableVertexAttribArray(loc);
-	glVertexAttribPointer(loc, 3, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0); // use interleaved stride
-
-	GLuint clr = glGetAttribLocation(g_ProgramID, "vScalar");
-	glEnableVertexAttribArray(clr);
-	glVertexAttribPointer(clr, 1, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(3 * sizeof(float))); // interleaved stride & offset
-
-	glBindVertexArray(0); // unbind
-}
-
-// Define init( ) function 
-// HERE
-// Interleaved AoS Buffer method
-void init1(GLuint* vao)
-{
-	CShader myShaderWrap("..\\shaders\\vshaderHw2_MVP.glsl", "..\\shaders\\fshaderEx2.glsl");
-
-	// Transform cube before data transfer to GPU if host transformation is selected
-	if (BOOL_HOST_TRANSFORM) {
-		// Load & compile/link shaders and use the resulting shader program
-		myShaderWrap = CShader("..\\shaders\\vshaderEx2.glsl", "..\\shaders\\fshaderEx2.glsl");
-	}
-	else {
-		if (COMPOSITE_TRANSFORM) {
-			myShaderWrap = CShader("..\\shaders\\vshaderHw2_N.glsl", "..\\shaders\\fshaderEx2.glsl");
+		// Copy and normalize coordinates and sample values
+		for (int slice = 0; slice < this->pointDim.z; slice++) {
+			for (int row = 0; row < this->pointDim.y; row++) {
+				for (int col = 0; col < this->pointDim.x; col++) {
+					int idx = slice * this->pointDim.y * this->pointDim.x + row * this->pointDim.x + col;
+					assert(idx < (this->sampleDim.x* this->sampleDim.y* this->sampleDim.z));
+					// Normalize raw data implicit coordinates & Flip y coordinate
+					this->points[idx] = point3((GLfloat)col, (GLfloat)(this->pointDim.y - row - 1), (GLfloat)slice) / 255.f - point3(.5f, .5f, 0);
+					// Normalize sample values
+					this->samples[idx] = (GLfloat)(rawData[idx] - min) / (GLfloat)(max - min); // normalized value 0.0-1.0;
+				}
+			}
 		}
 	}
 
-	g_ProgramID = myShaderWrap.getProgram();
+	void findSliceExtrema(unsigned int slice, uint8_t* rawData, uint8_t* min, uint8_t* max) {
+		/*
+		* Find min and max sample values in slice
+		*/
+		*min = 0xFF;
+		*max = 0;
+		int slice_offset = slice * this->pointDim.y * this->pointDim.x;
+		for (int row = 0; row < this->pointDim.y; row++) {
+			for (int col = 0; col < this->pointDim.x; col++) {
 
-	update_buffer(vao);
+				uint8_t tmp = rawData[slice_offset + row * this->pointDim.x + col];
+				if (tmp < *min) {
+					*min = tmp;
+				}
+				else if (tmp > *max) {
+					*max = tmp;
+				}
+			}
+		}
+	}
 
-	myShaderWrap.use();
-}
+	void generate2DCellSlice(unsigned int slice) {
+		int cell_count = this->cellDim.x * this->cellDim.y;
+		this->cellDim.bytes = cell_count * sizeof(cell2d);
+		this->cells = (cell2d*)malloc(this->cellDim.bytes);
 
-// Keyboard callback
-void key_callback(GLFWwindow* window, int key, int scancode, int action, int mods)
-{
-	glm::mat4 transform(1.f);
-	switch (key)
+		for (int row = 1; row < this->pointDim.y; row++) {
+			for (int col = 0; col < this->pointDim.x - 1; col++) {
+				int cell_idx = (row - 1) * (this->pointDim.x - 1) + col;
+				assert(cell_idx < cell_count);
+				assert(this->cells != NULL);
+				get2DCell(slice, row, col, &this->cells[cell_idx]);
+			}
+		}
+	}
+
+	void get2DCell(GLuint slice, GLuint row, GLuint col, cell2d* rCell) {
+		/*
+		* Returns a 2D cell from the given point index, where the index is of the bottom left
+		* point of the cell
+		*
+		*  d -<- c
+		*  |     |
+		*  a ->- b
+		*
+		* Undefined for indices in the first row, or last column of points
+		*/
+
+		if (row <= 0 || row >= this->pointDim.y || col >= (this->pointDim.x - 1) || col < 0 || slice < 0 || slice >= this->pointDim.z) {
+			// Invalid index
+			rCell->vertex_a = NULL;
+			rCell->vertex_b = NULL;
+			rCell->vertex_c = NULL;
+			rCell->vertex_d = NULL;
+
+			rCell->sample_a = NULL;
+			rCell->sample_b = NULL;
+			rCell->sample_c = NULL;
+			rCell->sample_d = NULL;
+			return;
+		}
+		else {
+			unsigned int slice_offset = (slice * this->pointDim.y * this->pointDim.x);
+
+			rCell->vertex_a = &this->points[slice_offset + row * this->pointDim.x + col];
+			rCell->vertex_b = &this->points[slice_offset + row * this->pointDim.x + col + 1];
+			rCell->vertex_c = &this->points[slice_offset + (row - 1) * this->pointDim.x + (col + 1)];
+			rCell->vertex_d = &this->points[slice_offset + (row - 1) * this->pointDim.x + col];
+
+			rCell->sample_a = this->samples[slice_offset + row * this->pointDim.x + col];
+			rCell->sample_b = this->samples[slice_offset + row * this->pointDim.x + col + 1];
+			rCell->sample_c = this->samples[slice_offset + (row - 1) * this->pointDim.x + (col + 1)];
+			rCell->sample_d = this->samples[slice_offset + (row - 1) * this->pointDim.x + col];
+		}
+	}
+};
+
+class App {
+public:
+	UniformGrid* grid;
+	isoline isoLineMesh;
+	trimesh gridMesh;
+
+	GLFWwindow* window;  // encapsulates both window and context
+
+	App() {
+		grid = new UniformGrid("./Data/CT-Foot_256x256x256_8bit.raw", 256, 256, 256);
+		grid->generateTriMesh(&gridMesh, 128);
+		grid->MarchSquares(&isoLineMesh, 128, 0.5);
+
+		init_window();
+
+		glEnable(GL_DEPTH_TEST);
+		glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE); // = just explicitly use the DEFAULTS!
+	}
+
+	int init_window() {
+		
+		if (!glfwInit())
+			exit(EXIT_FAILURE);
+
+		glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+		glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 4);
+		glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+
+		window = glfwCreateWindow(SCR_WIDTH, SCR_HEIGHT, "HW5", NULL, NULL);
+		if (NULL == window)
+		{
+			fprintf(stderr, "Failed to create GLFW window.\n");
+			glfwTerminate();
+			return EXIT_FAILURE;
+		}
+		glfwMakeContextCurrent(window);
+		// hook up (register) the GLFW framebuffer and keyboard callback functions
+		glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
+
+		// TODO: set keyboard callback handler here
+		glfwSetKeyCallback(window, key_callback);
+
+		GLenum glerr = glewInit();
+		if (GLEW_OK != glerr)
+		{
+			fprintf(stderr, "glewInit Error: %s\n", glewGetErrorString(glerr));
+		}
+	}
+
+	static void update_buffer(GLuint* vao) {
+		// Create a vertex array object
+		glGenVertexArrays(1, vao);
+		glBindVertexArray(*vao);
+
+		// Create and initialize a vertex buffer object using separate SoA buffer
+		GLuint vbo;
+		glGenBuffers(1, &vbo);
+		glBindBuffer(GL_ARRAY_BUFFER, vbo);
+
+		glBufferData(GL_ARRAY_BUFFER, g_mesh_size * sizeof(vertatt), vData, GL_STATIC_DRAW);
+
+		// Initialize the vertex position attribute dynamically from the vertex shader variable name
+		GLuint loc = glGetAttribLocation(g_ProgramID, "vPosition");
+		glEnableVertexAttribArray(loc);
+		glVertexAttribPointer(loc, 3, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)0); // use interleaved stride
+
+		GLuint clr = glGetAttribLocation(g_ProgramID, "vScalar");
+		glEnableVertexAttribArray(clr);
+		glVertexAttribPointer(clr, 1, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(3 * sizeof(float))); // interleaved stride & offset
+
+		glBindVertexArray(0); // unbind
+	}
+
+
+	void init_shaders(GLuint* vao)
 	{
-	case GLFW_KEY_ESCAPE:
-		if (action == GLFW_PRESS) {
-			glfwSetWindowShouldClose(window, true);
-			printf("KEY: ESCAPE PRESSED => EXIT");
+		CShader myShaderWrap("..\\shaders\\vertMarchingSquares.glsl", "..\\shaders\\fragMarchingSquares.glsl");
+
+		g_ProgramID = myShaderWrap.getProgram();
+
+		update_buffer(vao);
+
+		myShaderWrap.use();
+	}
+
+	void run() {
+		while (!glfwWindowShouldClose(window))
+		{
+			glClearColor(0.0f, 0.4f, 0.6f, 1.0f);
+			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL); // TODO: moved into render loop since interactive now.
+
+
+			// get uniform locations & set uniforms in shader program and pass the model/view/proj matrices to shader
+			GLuint M_loc = glGetUniformLocation(g_ProgramID, "model");
+			GLuint V_loc = glGetUniformLocation(g_ProgramID, "view");
+			GLuint P_loc = glGetUniformLocation(g_ProgramID, "proj");
+			//printf("PID: %d\nM_loc: %d\n\n", g_ProgramID, M_loc);
+
+			glUniformMatrix4fv(M_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_modelMTX);
+			glUniformMatrix4fv(V_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_viewMTX);
+			glUniformMatrix4fv(P_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_projMTX);
+
+			glBindVertexArray(g_vao); // since we only have a single VAO there's no need to (un)bind it every time, but we'll do so to demo good habits
+			glDrawArrays(GL_TRIANGLES, 0, g_mesh_size); // draw the points
+			glBindVertexArray(0);
+			glFlush();
+
+			glfwSwapBuffers(window);
+
+			// TODO: add function to check for input events (keyboard, mouse, etc)
+			glfwPollEvents();
 		}
-		break;
-	case GLFW_KEY_W:
-		if (action == GLFW_PRESS) {
-			if (gl_polygon_mode == GL_FILL) {
-				printf("KEY: W PRESSED => TOGGLE POLYGON MODE TO LINE");
-				gl_polygon_mode = GL_LINE;
+	}
+
+	// Keyboard callback
+	static void key_callback(GLFWwindow* window, int key, int scancode, int action, int mods)
+	{
+		glm::mat4 transform(1.f);
+		switch (key)
+		{
+		case GLFW_KEY_ESCAPE:
+			if (action == GLFW_PRESS) {
+				glfwSetWindowShouldClose(window, true);
+				printf("KEY: ESCAPE PRESSED => EXIT");
 			}
-			else {
-				printf("KEY: W PRESSED => TOGGLE POLYGON MODE TO FILL");
-				gl_polygon_mode = GL_FILL;
+			break;
+		case GLFW_KEY_W:
+			if (action == GLFW_PRESS) {
+				if (gl_polygon_mode == GL_FILL) {
+					printf("KEY: W PRESSED => TOGGLE POLYGON MODE TO LINE");
+					gl_polygon_mode = GL_LINE;
+				}
+				else {
+					printf("KEY: W PRESSED => TOGGLE POLYGON MODE TO FILL");
+					gl_polygon_mode = GL_FILL;
+				}
 			}
-		}
-		break;
-	case GLFW_KEY_B:
-		if (action == GLFW_PRESS) {
-			g_modelMTX = glm::scale(g_modelMTX, glm::highp_vec3(2.0));
-			printf("KEY: B PRESSED => SCALE MODEL 2.0x");
-		}
-		break;
-	case GLFW_KEY_S:
-		if (action == GLFW_PRESS) {
-			g_modelMTX = glm::scale(g_modelMTX, glm::highp_vec3(0.5));
-			printf("KEY: S PRESSED => SCALE MODEL 0.5x");
-		}
-		break;
-	case GLFW_KEY_X:
-		if (action == GLFW_PRESS) {
-			float degrees = 45;
-			if (ENABLE_INPUT) {
-				std::cout << "Input degrees to rotate: ";
-				std::cin >> degrees;
+			break;
+		case GLFW_KEY_B:
+			if (action == GLFW_PRESS) {
+				g_modelMTX = glm::scale(g_modelMTX, glm::highp_vec3(2.0));
+				printf("KEY: B PRESSED => SCALE MODEL 2.0x");
 			}
-			transform = glm::rotate(transform, glm::radians(degrees), glm::vec3(1, 0, 0));
-			g_modelMTX = transform * g_modelMTX;
-			printf("KEY: X PRESSED => ROTATE ABOUT X 45DEG");
-		}
-		break;
-	case GLFW_KEY_Y:
-		if (action == GLFW_PRESS) {
-			transform = glm::rotate(transform, glm::radians(45.0f), glm::vec3(0, 1, 0));
-			g_modelMTX = transform * g_modelMTX;
-			printf("KEY: Y PRESSED => ROTATE ABOUT Y 45DEG");
-		}
-		break;
-	case GLFW_KEY_Z:
-		if (action == GLFW_PRESS) {
-			transform = glm::rotate(transform, glm::radians(45.0f), glm::vec3(0, 0, 1));
-			g_modelMTX = transform * g_modelMTX;
-			printf("KEY: Z PRESSED => ROTATE ABOUT Z 45DEG");
-		}
-		break;
-	case GLFW_KEY_N:
-		if (action == GLFW_PRESS) {
-			g_eye_point.z -= 0.25;
-			g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
-			printf("KEY: N PRESSED => EYE.Z - 0.25\n");
-			printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
-		}
-		break;
-	case GLFW_KEY_F:
-		if (action == GLFW_PRESS) {
-			g_eye_point.z += 0.25;
-			g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
-			printf("KEY: F PRESSED => EYE.Z + 0.25\n");
-			printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
-		}
-		break;
-	case GLFW_KEY_LEFT:
-		if (action == GLFW_PRESS) {
-			g_eye_point.x -= 1;
-			g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
-			printf("KEY: LEFT PRESSED => EYE.X - 1\n");
-			printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
-		}
-		break;
-	case GLFW_KEY_RIGHT:
-		if (action == GLFW_PRESS) {
-			g_eye_point.x += 1;
-			g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
-			printf("KEY: RIGHT PRESSED => EYE.X + 1\n");
-			printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
-		}
-		break;
-	case GLFW_KEY_UP:
-		if (action == GLFW_PRESS) {
-			g_eye_point.y += 1;
-			g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
-			printf("KEY: UP PRESSED => EYE.Y + 1\n");
-			printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
-		}
-		break;
-	case GLFW_KEY_DOWN:
-		if (action == GLFW_PRESS) {
-			g_eye_point.y -= 1;
-			g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
-			printf("KEY: DOWN PRESSED => EYE.Y - 1\n");
-			printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
-		}
-		break;
-	case GLFW_KEY_V:
-		if (action == GLFW_PRESS) {
-			g_perspective_toggle = !g_perspective_toggle;
-			g_eye_point.z = 10;
-			g_eye_point.y = 0;
-			g_eye_point.x = 0;
-			g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
-			if (g_perspective_toggle) {
-				printf("KEY: V PRESSED => TOGGLE TO PERSPECTIVE VIEW\n");
-				g_projMTX = glm::perspective((GLfloat)glm::radians(60.0f), (GLfloat)1.0, (GLfloat)(8), (GLfloat)(12));
+			break;
+		case GLFW_KEY_S:
+			if (action == GLFW_PRESS) {
+				g_modelMTX = glm::scale(g_modelMTX, glm::highp_vec3(0.5));
+				printf("KEY: S PRESSED => SCALE MODEL 0.5x");
+			}
+			break;
+		case GLFW_KEY_X:
+			if (action == GLFW_PRESS) {
+				float degrees = 45;
+				if (ENABLE_INPUT) {
+					std::cout << "Input degrees to rotate: ";
+					std::cin >> degrees;
+				}
+				transform = glm::rotate(transform, glm::radians(degrees), glm::vec3(1, 0, 0));
+				g_modelMTX = transform * g_modelMTX;
+				printf("KEY: X PRESSED => ROTATE ABOUT X 45DEG");
+			}
+			break;
+		case GLFW_KEY_Y:
+			if (action == GLFW_PRESS) {
+				transform = glm::rotate(transform, glm::radians(45.0f), glm::vec3(0, 1, 0));
+				g_modelMTX = transform * g_modelMTX;
+				printf("KEY: Y PRESSED => ROTATE ABOUT Y 45DEG");
+			}
+			break;
+		case GLFW_KEY_Z:
+			if (action == GLFW_PRESS) {
+				transform = glm::rotate(transform, glm::radians(45.0f), glm::vec3(0, 0, 1));
+				g_modelMTX = transform * g_modelMTX;
+				printf("KEY: Z PRESSED => ROTATE ABOUT Z 45DEG");
+			}
+			break;
+		case GLFW_KEY_N:
+			if (action == GLFW_PRESS) {
+				g_eye_point.z -= 0.25;
+				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				printf("KEY: N PRESSED => EYE.Z - 0.25\n");
 				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
 			}
-			else {
-				printf("KEY: V PRESSED => TOGGLE TO ORTHOGRAPHIC VIEW\n");
-				g_projMTX = glm::ortho(-2.0f, 2.0f, -2.0f, 2.0f, 8.0f, 12.0f);
+			break;
+		case GLFW_KEY_F:
+			if (action == GLFW_PRESS) {
+				g_eye_point.z += 0.25;
+				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				printf("KEY: F PRESSED => EYE.Z + 0.25\n");
 				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
 			}
-		}
-		break;
-	}
-
-	printf("\n");
-
-	if (BOOL_HOST_TRANSFORM) {
-		update_buffer(&g_vao);
-	}
-}
-
-
-
-
-void loadRaw() {
-	DDSLoader* ddsLoad = new DDSLoader();
-
-	char strRawVolData[] = "./Data/CT-Foot_256x256x256_8bit.raw";
-	unsigned int bytes = 256 * 256 * 256;
-	uint8_t* pVoldata = ddsLoad->readRAWfile(strRawVolData, &bytes);
-	// allows using 3D indexing to access the volume data grid
-	// ptrVol[slice][row][col] !
-	uint8_t(*ptrVol)[256][256] = (uint8_t(*)[256][256])pVoldata;
-
-	uint8_t min = 0xFF;
-	uint8_t max = 0;
-	for (int row = 0; row < 256; row++) {
-		for (int col = 0; col < 256; col++) {
-			uint8_t tmp = ptrVol[128][row][col];
-			if (tmp < min) {
-				min = tmp;
+			break;
+		case GLFW_KEY_LEFT:
+			if (action == GLFW_PRESS) {
+				g_eye_point.x -= 1;
+				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				printf("KEY: LEFT PRESSED => EYE.X - 1\n");
+				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
 			}
-			else if (tmp > max) {
-				max = tmp;
+			break;
+		case GLFW_KEY_RIGHT:
+			if (action == GLFW_PRESS) {
+				g_eye_point.x += 1;
+				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				printf("KEY: RIGHT PRESSED => EYE.X + 1\n");
+				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
 			}
+			break;
+		case GLFW_KEY_UP:
+			if (action == GLFW_PRESS) {
+				g_eye_point.y += 1;
+				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				printf("KEY: UP PRESSED => EYE.Y + 1\n");
+				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+			}
+			break;
+		case GLFW_KEY_DOWN:
+			if (action == GLFW_PRESS) {
+				g_eye_point.y -= 1;
+				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				printf("KEY: DOWN PRESSED => EYE.Y - 1\n");
+				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+			}
+			break;
+		case GLFW_KEY_V:
+			if (action == GLFW_PRESS) {
+				g_perspective_toggle = !g_perspective_toggle;
+				g_eye_point.z = 10;
+				g_eye_point.y = 0;
+				g_eye_point.x = 0;
+				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				if (g_perspective_toggle) {
+					printf("KEY: V PRESSED => TOGGLE TO PERSPECTIVE VIEW\n");
+					g_projMTX = glm::perspective((GLfloat)glm::radians(60.0f), (GLfloat)1.0, (GLfloat)(8), (GLfloat)(12));
+					printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+				}
+				else {
+					printf("KEY: V PRESSED => TOGGLE TO ORTHOGRAPHIC VIEW\n");
+					g_projMTX = glm::ortho(-2.0f, 2.0f, -2.0f, 2.0f, 8.0f, 12.0f);
+					printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+				}
+			}
+			break;
+		}
+
+		printf("\n");
+
+		if (BOOL_HOST_TRANSFORM) {
+			update_buffer(&g_vao);
 		}
 	}
 
-	vData = (vertatt*)malloc(256 * 256 * sizeof(vertatt));
-
-	for (int row = 0; row < 256; row++) {
-		for (int col = 0; col < 256; col++) {
-			GLfloat scalar = (GLfloat)(ptrVol[128][row][col] - min) / (GLfloat)(max - min); // normalized value 0.0-1.0
-			point3 vertex = point3((GLfloat)col, (GLfloat)row, (GLfloat)0);
-			int vertex_idx = (row * 256 + col);
-			vData[vertex_idx].scalar = scalar;
-			vData[vertex_idx].vertex = vertex;
-		}
+	// GLFW Callback function
+	static void framebuffer_size_callback(GLFWwindow* window, int width, int height)
+	{
+		glViewport(0, 0, width, height);
 	}
+};
 
-	GLuint mytex[1];
-	glGenTextures(1, mytex);
-	glBindTextureUnit(0, mytex[0]);
-	glBindTexture(GL_TEXTURE_1D, mytex[0]);
-
-	
-	for (uint8_t i = 0; i < 128; i++) {
-		colormap[i] = i * 2;
-	}
-
-	glTexImage1D(GL_TEXTURE_1D, 0, GL_R8UI, 128, 0,
-											GL_RED_INTEGER, GL_UNSIGNED_BYTE, colormap);
-}
 
 int main(int argc, char** argv)
 {
+	App* app = new App();
 
-	loadRaw();
-
-	GLFWwindow* window;  // encapsulates both window and context
-	if (!glfwInit())
-		exit(EXIT_FAILURE);
-
-	glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-	glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 4);
-	glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-
-	window = glfwCreateWindow(SCR_WIDTH, SCR_HEIGHT, "HW5", NULL, NULL);
-	if (NULL == window)
-	{
-		fprintf(stderr, "Failed to create GLFW window.\n");
-		glfwTerminate();
-		return EXIT_FAILURE;
-	}
-	glfwMakeContextCurrent(window);
-	// hook up (register) the GLFW framebuffer and keyboard callback functions
-	glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
-
-	// TODO: set keyboard callback handler here
-	glfwSetKeyCallback(window, key_callback);
-
-	GLenum glerr = glewInit();
-	if (GLEW_OK != glerr)
-	{
-		fprintf(stderr, "glewInit Error: %s\n", glewGetErrorString(glerr));
-	}
-
-	glEnable(GL_DEPTH_TEST);
-	glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE); // = just explicitly use the DEFAULTS!
-
-	init1(&g_vao);
+	app->init_shaders(&g_vao);
 
 	// main render loop
-	while (!glfwWindowShouldClose(window))
-	{
-		glClearColor(0.0f, 0.4f, 0.6f, 1.0f);
-		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-		glPolygonMode(GL_FRONT_AND_BACK, gl_polygon_mode); // TODO: moved into render loop since interactive now.
-
-		if (!BOOL_HOST_TRANSFORM) {
-			if (COMPOSITE_TRANSFORM) {
-				glm::mat4 nMTX(1.0f);
-				nMTX = g_projMTX * g_viewMTX * g_modelMTX * nMTX;
-				GLuint N_loc = glGetUniformLocation(g_ProgramID, "n_matrix");
-				glUniformMatrix4fv(N_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&nMTX);
-			}
-			else {
-				// TODO: get uniform locations & set uniforms in shader program and pass the model/view/proj matrices to shader, if desired
-				GLuint M_loc = glGetUniformLocation(g_ProgramID, "m_matrix");
-				GLuint V_loc = glGetUniformLocation(g_ProgramID, "v_matrix");
-				GLuint P_loc = glGetUniformLocation(g_ProgramID, "p_matrix");
-				//printf("PID: %d\nM_loc: %d\n\n", g_ProgramID, M_loc);
-
-				glUniformMatrix4fv(M_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_modelMTX);
-				glUniformMatrix4fv(V_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_viewMTX);
-				glUniformMatrix4fv(P_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_projMTX);
-			}
-		}
-
-		glBindVertexArray(g_vao); // since we only have a single VAO there's no need to (un)bind it every time, but we'll do so to demo good habits
-		glDrawArrays(GL_TRIANGLES, 0, 36); // draw the points
-		glBindVertexArray(0);
-		glFlush();
-
-		glfwSwapBuffers(window);
-
-		// TODO: add function to check for input events (keyboard, mouse, etc)
-		glfwPollEvents();
-	}
+	app->run();
 
 	glfwTerminate();
 	return 0;
