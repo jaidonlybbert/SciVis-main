@@ -12,12 +12,14 @@
 #include ".\gtc\matrix_transform.hpp"
 #include ".\gtc\matrix_access.hpp"
 #include ".\gtc\matrix_inverse.hpp"
+#include <.\gtc/type_ptr.hpp>
 
 //include shader wrapper C++ class
 #include  <shaderWrapper.h>
 #include "../shared/DDSLoader.h"
 #include "../shared/Loader.h"
 #include "../shared/MarchingSquaresCubes_DataTables.h"
+#include "../HW4/polar.h"
 //#include "buffer.h"
 
 // Define a helpful macro for handling offsets into buffer objects
@@ -48,19 +50,28 @@ int g_isoline_size;
 
 // Global vars
 // Camera coordinates
-float g_cam_x = 0.0;
-float g_cam_y = 0.0;
-float g_cam_z = 1.0;
+glm::vec3 g_eyePosPolar(1.0f, 0.f, 0.f);
+glm::vec3 g_eyePosCartesian(polarToCartesianPoint(g_eyePosPolar));
 // Vectors for view matrix
-glm::vec3 g_eye_point(g_cam_x, g_cam_y, g_cam_z);
 glm::vec3 g_look_at_point(0.0, 0.0, 0.0);
 glm::vec3 g_up_vector(0.0, 1.0, 0.0);
 // View matrix
-glm::mat4 g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+glm::mat4 g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 // Model matrix initialized as identity
 glm::mat4 g_modelMTX(1.0f);
+
 // Projection matrix initialized as identity
 glm::mat4 g_projMTX = glm::ortho<GLfloat>(-1, 1, -1, 1, -1, 3);
+// Normal transform
+glm::mat3 g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
+
+glm::vec3 g_ambient(0.2f);
+glm::vec3 g_pointLightColor(1.0f);
+float g_shininess = 100;
+
+glm::vec3 g_pointLightPolarCoords(1.f, 0.f, 0);
+glm::vec3 g_pointLightCartesian(polarToCartesianPoint(g_pointLightPolarCoords));
+
 // Enums
 GLenum gl_polygon_mode = GL_FILL;
 GLuint g_vao;
@@ -68,6 +79,8 @@ GLint g_ProgramID;
 bool g_perspective_toggle = false;
 
 GLuint mytex;
+
+
 
 
 struct line {
@@ -96,6 +109,20 @@ struct trimesh {
 	triangle* triangles;
 };
 
+struct mc_triangle {
+	point3 a;
+	glm::vec3 normal_a;
+	point3 b;
+	glm::vec3 normal_b;
+	point3 c;
+	glm::vec3 normal_c;
+};
+
+struct mc_trimesh {
+	unsigned int size; // bytes
+	mc_triangle* triangles;
+};
+
 struct cell2d {
 	/*
 	* Cells are made up of 4 points stored in memory
@@ -116,6 +143,11 @@ struct cell3d {
 	*/
 	GLfloat scalars[8];
 	point3* vertices[8];
+};
+
+struct cell3dWithGrad {
+	cell3d cell;
+	glm::vec3* normals[8];
 };
 
 struct dim {
@@ -167,6 +199,8 @@ public:
 		loadRaw(filename);
 		// Create cell array
 		generate2DCellSlice(128);
+		// Calculate normals
+		computeGridNormals();
 	}
 
 	void generateTriMesh(trimesh* mesh, unsigned int slice) {
@@ -268,51 +302,73 @@ public:
 		line_mesh->lines = (line*)realloc(line_mesh->lines, line_mesh->size);
 	}
 
-	void MarchCubes(trimesh* isomesh, GLfloat isovalue) {
+	void MarchCubes(mc_trimesh* isomesh, GLfloat isovalue) {
 		// Allocate oversised array for iso line mesh (resized later)
-		isomesh->size = (unsigned int)sqrt(this->pointDim.x * this->pointDim.y * this->pointDim.z * sizeof(triangle));
-		isomesh->triangles = (triangle*)malloc(isomesh->size);
+		isomesh->size = (unsigned int)sqrt(4 * this->pointDim.x * this->pointDim.y * this->pointDim.z * sizeof(mc_triangle));
+		isomesh->triangles = (mc_triangle*)malloc(isomesh->size);
 
 		// Count triangles in isomesh
-		cell3d tmp;
+		cell3dWithGrad cell;
 		int triangle_count = 0;
 		for (int slice = 0; slice < this->pointDim.z-1; slice++) {
 			for (int row = 1; row < this->pointDim.y; row++) {
 				for (int col = 0; col < this->pointDim.x-1; col++) {
-					get3DCell(slice, row, col, &tmp);
+					// Get scalar values, and vertices
+					get3DCellWithGradient(slice, row, col, &cell);
 
+					// Mark vertices
 					uint8_t vFlag = 0;
-
 					for (int i = 0; i < 8; i++) {
-						if (tmp.scalars[i] >= isovalue) {
+						if (cell.cell.scalars[i] >= isovalue) {
 							vFlag |= 0x1 << i;
 						}
 					}
 
 					uint8_t eFlag = mc_aiCubeEdgeFlags[vFlag];
-					point3 eInterp[12];
+					point3 eInterp[12]; // interpolated vertices 
+					point3 nInterp[12]; // interpolated normals
 					GLfloat alpha = 0;
 
 					unsigned int slice_size = (this->pointDim.y * this->pointDim.x);
 
+					// Interpolate vertices for each edge
 					for (int edge = 0; edge < 12; edge++) {
 						if (eFlag && (0x1 << edge)) {
+							// Get vertices and scalar values of adjacent vertices
 							int v1idx = mc_a2iEdgeConnection[edge][0];
 							int v2idx = mc_a2iEdgeConnection[edge][1];
 
-							point3 v1 = *tmp.vertices[v1idx];
-							point3 v2 = *tmp.vertices[v2idx];
-							GLfloat s1 = tmp.scalars[v1idx];
-							GLfloat s2 = tmp.scalars[v2idx];
+							point3 v1 = *cell.cell.vertices[v1idx];
+							point3 v2 = *cell.cell.vertices[v2idx];
+							GLfloat s1 = cell.cell.scalars[v1idx];
+							GLfloat s2 = cell.cell.scalars[v2idx];
 
+							// Interpolate to get vertex
 							alpha = (s2 - isovalue) / (s2 - s1);
 							eInterp[edge] = v1 * alpha + v2 * (1 - alpha);
+
+							// Interpolate to get normal vector
+							glm::vec3 n1 = *cell.normals[v1idx];
+							glm::vec3 n2 = *cell.normals[v2idx];
+
+							nInterp[edge] = n1 + (n2 - n1) * ((eInterp[edge] - v1) / (v2 - v1));
+
+							if (v1.x == v2.x) {
+								nInterp[edge].x = n1.x;
+							}
+							if (v1.y == v2.y) {
+								nInterp[edge].y = n1.y;
+							}
+							if (v1.z == v2.z) {
+								nInterp[edge].z = n1.z;
+							}
 						}
 						else {
 							eInterp[edge] = point3(0);
 						}
 					}
 
+					// Construct triangles from interpolated values
 					for (int i = 0; i < 12; i+=3) {
 						int edge1 = mc_a2iTriangleConnectionTable[vFlag][i];
 						int edge2 = mc_a2iTriangleConnectionTable[vFlag][i+1];
@@ -322,16 +378,20 @@ public:
 						if (edge1 != -1) {
 							triangle_count++;
 							// If mesh memory allocation is full, expand allocation
-							if (isomesh->size < triangle_count * sizeof(triangle)) {
+							if (isomesh->size < triangle_count * sizeof(mc_triangle)) {
 								printf("Isomesh array full: resizing...\n");
 								isomesh->size *= 1.5;
-								isomesh->triangles = (triangle*)realloc(isomesh->triangles, isomesh->size);
+								isomesh->triangles = (mc_triangle*)realloc(isomesh->triangles, isomesh->size);
 							}
 
-							triangle tri;
+							mc_triangle tri;
 							tri.a = eInterp[edge1];
 							tri.b = eInterp[edge2];
 							tri.c = eInterp[edge3];
+
+							tri.normal_a = nInterp[edge1];
+							tri.normal_b = nInterp[edge2];
+							tri.normal_c = nInterp[edge3];
 							
 							isomesh->triangles[triangle_count - 1] = tri;
 						}
@@ -341,8 +401,8 @@ public:
 		}
 
 		// Reduce allocation to correct size
-		isomesh->size = triangle_count * sizeof(triangle);
-		isomesh->triangles = (triangle*)realloc(isomesh->triangles, isomesh->size);
+		isomesh->size = triangle_count * sizeof(mc_triangle);
+		isomesh->triangles = (mc_triangle*)realloc(isomesh->triangles, isomesh->size);
 	}
 
 private:
@@ -366,7 +426,7 @@ private:
 					int idx = slice * this->pointDim.y * this->pointDim.x + row * this->pointDim.x + col;
 					assert(idx < (this->sampleDim.x* this->sampleDim.y* this->sampleDim.z));
 					// Normalize raw data implicit coordinates & Flip y coordinate
-					this->points[idx] = point3((GLfloat)col, (GLfloat)(this->pointDim.y - row - 1), (GLfloat)slice) / 255.f - point3(.5f, .5f, 0);
+					this->points[idx] = point3((GLfloat)col, (GLfloat)(this->pointDim.y - row - 1), (GLfloat)slice) / 255.f;
 					// Normalize sample values
 					this->samples[idx] = (GLfloat)(rawData[idx] - min) / (GLfloat)(max - min); // normalized value 0.0-1.0;
 				}
@@ -494,6 +554,106 @@ private:
 			rCell->vertices[7] = back.vertex_d;
 		}
 	}
+
+	void get3DCellWithGradient(GLuint slice, GLuint row, GLuint col, cell3dWithGrad* rcell) {
+		/*
+		* Gets 3D cell, and adds normal vector for each vertex
+		*/
+		int slice_stride = this->pointDim.x * this->pointDim.y;
+		cell3d tmp;
+
+		get3DCell(slice, row, col, &tmp);
+
+		rcell->cell = tmp;
+
+		rcell->normals[0] = &this->normals[slice * slice_stride + row * this->pointDim.x + col];
+		rcell->normals[1] = &this->normals[slice * slice_stride + row * this->pointDim.x + col + 1];
+		rcell->normals[2] = &this->normals[slice * slice_stride + (row - 1) * this->pointDim.x + (col + 1)];
+		rcell->normals[3] = &this->normals[slice * slice_stride + (row - 1) * this->pointDim.x + col];
+		rcell->normals[4] = &this->normals[(slice + 1) * slice_stride + row * this->pointDim.x + col];
+		rcell->normals[5] = &this->normals[(slice + 1) * slice_stride + row * this->pointDim.x + col + 1];
+		rcell->normals[6] = &this->normals[(slice + 1) * slice_stride + (row - 1) * this->pointDim.x + (col + 1)];
+		rcell->normals[7] = &this->normals[(slice + 1) * slice_stride + (row - 1) * this->pointDim.x + col];
+	}
+
+	void computeGridNormals() {
+		/*
+		* Finite difference approximation of the gradient at each vertex in the grid
+		*/
+
+		this->normals = (glm::vec3*)malloc(this->pointDim.x * this->pointDim.y * this->pointDim.z * sizeof(glm::vec3));
+
+		float dx = 1.f / this->pointDim.x;
+		float dy = 1.f / this->pointDim.y;
+		float dz = 1.f / this->pointDim.z;
+
+		// Count triangles in isomesh
+		cell3d tmp;
+		glm::vec3 normal;
+		int triangle_count = 0;
+		int slice_stride = this->pointDim.x * this->pointDim.y;
+		for (int slice = 0; slice < this->pointDim.z; slice++) {
+			for (int row = 0; row < this->pointDim.y; row++) {
+				for (int col = 0; col < this->pointDim.x; col++) {
+
+					if (row > 0 && col < this->pointDim.x - 1 && slice < this->pointDim.z - 1) { // all points excluding first row & last column & last slice
+						get3DCell(slice, row, col, &tmp); // active vertex is v0 in cell
+						normal.x = (tmp.scalars[1] - tmp.scalars[0]) / dx;
+						normal.y = (tmp.scalars[3] - tmp.scalars[0]) / dy;
+						normal.z = (tmp.scalars[4] - tmp.scalars[0]) / dz;
+					}
+					else if (col < this->pointDim.x - 1 && slice < this->pointDim.z - 1) { // first row excluding last slice and column
+						get3DCell(slice, row + 1, col, &tmp); // active vertex is v3 in cell
+						normal.x = (tmp.scalars[2] - tmp.scalars[3]) / dx;
+						normal.y = (tmp.scalars[3] - tmp.scalars[0]) / dy;
+						normal.z = (tmp.scalars[7] - tmp.scalars[3]) / dz;
+					}
+					else if (slice < this->pointDim.z - 1 && row > 0) { // last column excluding last slice and first row
+						get3DCell(slice, row, col-1, &tmp); // active vertex is v1 in cell
+						normal.x = (tmp.scalars[1] - tmp.scalars[0]) / dx;
+						normal.y = (tmp.scalars[2] - tmp.scalars[1]) / dy;
+						normal.z = (tmp.scalars[5] - tmp.scalars[1]) / dz;
+					}
+					else if (slice < this->pointDim.z - 1) { // last column, first row, excluding last slice
+						get3DCell(slice, row + 1, col - 1, &tmp); // active vertex is v2 in cell
+						normal.x = (tmp.scalars[2] - tmp.scalars[3]) / dx;
+						normal.y = (tmp.scalars[2] - tmp.scalars[1]) / dy;
+						normal.z = (tmp.scalars[6] - tmp.scalars[2]) / dz;
+					}
+					else if (row > 0 && col < this->pointDim.x - 1) { // last slice, excluding first row and last column
+						get3DCell(slice - 1, row, col, &tmp); // active vertex is v4 in cell
+						normal.x = (tmp.scalars[5] - tmp.scalars[4]) / dx;
+						normal.y = (tmp.scalars[7] - tmp.scalars[4]) / dy;
+						normal.z = (tmp.scalars[4] - tmp.scalars[0]) / dz;
+					}
+					else if (col < this->pointDim.x - 1) { // last slice, first row, excluding last column
+						get3DCell(slice - 1, row + 1, col, &tmp); // active vertex is v7 in cell
+						normal.x = (tmp.scalars[6] - tmp.scalars[7]) / dx;
+						normal.y = (tmp.scalars[7] - tmp.scalars[4]) / dy;
+						normal.z = (tmp.scalars[7] - tmp.scalars[3]) / dz;
+					}
+					else if (row > 0) { // last slice, last column, excluding first row
+						get3DCell(slice - 1, row, col - 1, &tmp); // active vertex is v5 in cell
+						normal.x = (tmp.scalars[5] - tmp.scalars[4]) / dx;
+						normal.y = (tmp.scalars[6] - tmp.scalars[5]) / dy;
+						normal.z = (tmp.scalars[5] - tmp.scalars[1]) / dz;
+					}
+					else { // last slice, last column, first row
+						get3DCell(slice - 1, row + 1, col - 1, &tmp); // active vertex is v6 in cell
+						normal.x = (tmp.scalars[6] - tmp.scalars[7]) / dx;
+						normal.y = (tmp.scalars[6] - tmp.scalars[5]) / dy;
+						normal.z = (tmp.scalars[6] - tmp.scalars[2]) / dz;
+					}
+					
+					if (glm::length(normal) != 0) {
+						normal = glm::normalize(normal);
+					}
+
+					this->normals[slice * slice_stride + row * this->pointDim.x + col] = normal;
+				}
+			}
+		}
+	}
 };
 
 GLuint ms_vao;
@@ -505,7 +665,7 @@ class Buffer {
 public:
 
 
-	Buffer(trimesh* gridSlice, isoline* isoLine, trimesh* isomesh) {
+	Buffer(trimesh* gridSlice, isoline* isoLine, mc_trimesh* isomesh) {
 		glGenVertexArrays(1, &ms_vao);
 		glBindVertexArray(ms_vao);
 
@@ -540,12 +700,22 @@ public:
 		glVertexAttribPointer(clr, 1, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)(3 * sizeof(float))); // interleaved stride & offset
 	}
 
+	static void reset_mc_trimesh_ptrs() {
+		GLuint loc = glGetAttribLocation(g_ProgramID, "vPosition");
+		glEnableVertexAttribArray(loc);
+		glVertexAttribPointer(loc, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)0);
+
+		GLuint clr = glGetAttribLocation(g_ProgramID, "vNorm");
+		glEnableVertexAttribArray(clr);
+		glVertexAttribPointer(clr, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(3 * sizeof(float)));
+	}
+
 	static void init_trimesh(trimesh* gridSlice) {
 		glBindBuffer(GL_ARRAY_BUFFER, ms_trimesh_vbo);
 		glBufferData(GL_ARRAY_BUFFER, gridSlice->size, gridSlice->triangles, GL_STATIC_DRAW);
 	}
 
-	static void init_isomesh(trimesh* isomesh) {
+	static void init_isomesh(mc_trimesh* isomesh) {
 		glBindBuffer(GL_ARRAY_BUFFER, mc_isomesh_vbo);
 		glBufferData(GL_ARRAY_BUFFER, isomesh->size, isomesh->triangles, GL_STATIC_DRAW);
 	}
@@ -565,7 +735,7 @@ public:
 	UniformGrid* grid;
 	isoline isoLineMesh;
 	trimesh gridMesh;
-	trimesh isomesh;
+	mc_trimesh isomesh;
 	Buffer* buffer;
 
 	GLFWwindow* window;  // encapsulates both window and context
@@ -616,7 +786,7 @@ public:
 
 	void init_shaders()
 	{
-		CShader myShaderWrap("..\\shaders\\vertMarchingSquares.glsl", "..\\shaders\\fragMarchingSquares.glsl");
+		CShader myShaderWrap("..\\shaders\\vertMarchingCubes.glsl", "..\\shaders\\fragMarchingCubes.glsl");
 
 		g_ProgramID = myShaderWrap.getProgram();
 
@@ -634,10 +804,12 @@ public:
 			GLuint M_loc = glGetUniformLocation(g_ProgramID, "model");
 			GLuint V_loc = glGetUniformLocation(g_ProgramID, "view");
 			GLuint P_loc = glGetUniformLocation(g_ProgramID, "proj");
+			
 
 			glUniformMatrix4fv(M_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_modelMTX);
 			glUniformMatrix4fv(V_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_viewMTX);
 			glUniformMatrix4fv(P_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_projMTX);
+			
 
 			if (g_recalculate_isoline) {
 				g_recalculate_isoline = false;
@@ -663,6 +835,9 @@ public:
 	}
 
 	void run_marching_cubes() {
+		g_modelMTX = glm::translate(g_modelMTX, glm::vec3(-.5, -.5, -.5));
+		g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
+
 		while (!glfwWindowShouldClose(window))
 		{
 			glClearColor(0.0f, 0.4f, 0.6f, 1.0f);
@@ -670,17 +845,19 @@ public:
 			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
 			// get uniform locations & set uniforms in shader program and pass the model/view/proj matrices to shader
-			GLuint M_loc = glGetUniformLocation(g_ProgramID, "model");
-			GLuint V_loc = glGetUniformLocation(g_ProgramID, "view");
-			GLuint P_loc = glGetUniformLocation(g_ProgramID, "proj");
-
-			glUniformMatrix4fv(M_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_modelMTX);
-			glUniformMatrix4fv(V_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_viewMTX);
-			glUniformMatrix4fv(P_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_projMTX);
+			glUniformMatrix4fv(glGetUniformLocation(g_ProgramID, "model"), GL_ONE, GL_FALSE, glm::value_ptr(g_modelMTX));
+			glUniformMatrix4fv(glGetUniformLocation(g_ProgramID, "view"), GL_ONE, GL_FALSE, glm::value_ptr(g_viewMTX));
+			glUniformMatrix4fv(glGetUniformLocation(g_ProgramID, "proj"), GL_ONE, GL_FALSE, glm::value_ptr(g_projMTX));
+			glUniformMatrix3fv(glGetUniformLocation(g_ProgramID, "normalTransform"), GL_ONE, GL_FALSE, glm::value_ptr(g_normalTransform));
+			glUniform3fv(glGetUniformLocation(g_ProgramID, "globalAmbient"), 1, glm::value_ptr(g_ambient));
+			glUniform1fv(glGetUniformLocation(g_ProgramID, "shininess"), 1, &g_shininess);
+			glUniform3fv(glGetUniformLocation(g_ProgramID, "pointLightLocation"), 1, glm::value_ptr(g_pointLightCartesian));
+			glUniform3fv(glGetUniformLocation(g_ProgramID, "pointLightColor"), 1, glm::value_ptr(g_pointLightColor));
+			glUniform3fv(glGetUniformLocation(g_ProgramID, "eyePosition"), 1, glm::value_ptr(g_eyePosCartesian));
 
 			glBindVertexArray(ms_vao);
 			glBindBuffer(GL_ARRAY_BUFFER, mc_isomesh_vbo);
-			buffer->reset_trimesh_ptrs();
+			buffer->reset_mc_trimesh_ptrs();
 			glDrawArrays(GL_TRIANGLES, 0, isomesh.size);
 
 			glBindVertexArray(0);
@@ -756,68 +933,68 @@ public:
 			break;
 		case GLFW_KEY_N:
 			if (action == GLFW_PRESS) {
-				g_eye_point.z -= 0.25;
-				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				g_eyePosCartesian.z -= 0.25;
+				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: N PRESSED => EYE.Z - 0.25\n");
-				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
 			}
 			break;
 		case GLFW_KEY_F:
 			if (action == GLFW_PRESS) {
-				g_eye_point.z += 0.25;
-				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				g_eyePosCartesian.z += 0.25;
+				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: F PRESSED => EYE.Z + 0.25\n");
-				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
 			}
 			break;
 		case GLFW_KEY_LEFT:
 			if (action == GLFW_PRESS) {
-				g_eye_point.x -= 1;
-				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				g_eyePosCartesian.x -= 1;
+				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: LEFT PRESSED => EYE.X - 1\n");
-				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
 			}
 			break;
 		case GLFW_KEY_RIGHT:
 			if (action == GLFW_PRESS) {
-				g_eye_point.x += 1;
-				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				g_eyePosCartesian.x += 1;
+				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: RIGHT PRESSED => EYE.X + 1\n");
-				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
 			}
 			break;
 		case GLFW_KEY_UP:
 			if (action == GLFW_PRESS) {
-				g_eye_point.y += 1;
-				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				g_eyePosCartesian.y += 1;
+				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: UP PRESSED => EYE.Y + 1\n");
-				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
 			}
 			break;
 		case GLFW_KEY_DOWN:
 			if (action == GLFW_PRESS) {
-				g_eye_point.y -= 1;
-				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				g_eyePosCartesian.y -= 1;
+				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: DOWN PRESSED => EYE.Y - 1\n");
-				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
 			}
 			break;
 		case GLFW_KEY_V:
 			if (action == GLFW_PRESS) {
 				g_perspective_toggle = !g_perspective_toggle;
-				g_eye_point.z = 10;
-				g_eye_point.y = 0;
-				g_eye_point.x = 0;
-				g_viewMTX = glm::lookAt(g_eye_point, g_look_at_point, g_up_vector);
+				g_eyePosCartesian.z = 10;
+				g_eyePosCartesian.y = 0;
+				g_eyePosCartesian.x = 0;
+				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				if (g_perspective_toggle) {
 					printf("KEY: V PRESSED => TOGGLE TO PERSPECTIVE VIEW\n");
 					g_projMTX = glm::perspective((GLfloat)glm::radians(60.0f), (GLfloat)1.0, (GLfloat)(8), (GLfloat)(12));
-					printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+					printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
 				}
 				else {
 					printf("KEY: V PRESSED => TOGGLE TO ORTHOGRAPHIC VIEW\n");
 					g_projMTX = glm::ortho(-2.0f, 2.0f, -2.0f, 2.0f, 8.0f, 12.0f);
-					printf("Camera Position: (%.2f, %.2f, %.2f)", g_eye_point.x, g_eye_point.y, g_eye_point.z);
+					printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
 				}
 			}
 			break;
