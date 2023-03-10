@@ -110,6 +110,14 @@ struct cell2d {
 	point3* vertex_d;
 };
 
+struct cell3d {
+	/*
+	* Cells are made up of 8 points
+	*/
+	GLfloat scalars[8];
+	point3* vertices[8];
+};
+
 struct dim {
 	// Describes dimensions of data in memory
 	unsigned int z; // slowest changing index
@@ -132,9 +140,11 @@ public:
 	dim pointDim;
 	dim sampleDim;
 	dim cellDim;
-	cell2d* cells;             // Array of cells
+	cell2d* cells2d;           // Array of 2D cells (marching squares)
+	cell3d* cells3d;		   // Array of 3D cells (marching cubes)
 	point3* points;            // Array of points
 	GLfloat* samples;          // Array of samples for each point sample_i = f(point_i)
+	glm::vec3* normals;        // Array of grid normal vectors (normalized)
 
 	UniformGrid(const char* filename, GLuint depth, GLuint height, GLuint width) {
 		this->pointDim.z = depth;
@@ -175,21 +185,21 @@ public:
 		for (int i = 0; i < cell_count; i++) {
 			triangle_idx = i * 2;
 			assert(triangle_idx + 1 < cell_count * 2);
-			mesh->triangles[triangle_idx].a = *this->cells[i].vertex_a;
-			mesh->triangles[triangle_idx].b = *this->cells[i].vertex_c;
-			mesh->triangles[triangle_idx].c = *this->cells[i].vertex_d;
+			mesh->triangles[triangle_idx].a = *this->cells2d[i].vertex_a;
+			mesh->triangles[triangle_idx].b = *this->cells2d[i].vertex_c;
+			mesh->triangles[triangle_idx].c = *this->cells2d[i].vertex_d;
 
-			mesh->triangles[triangle_idx+1].a = *this->cells[i].vertex_a;
-			mesh->triangles[triangle_idx+1].b = *this->cells[i].vertex_b;
-			mesh->triangles[triangle_idx+1].c = *this->cells[i].vertex_c;
+			mesh->triangles[triangle_idx+1].a = *this->cells2d[i].vertex_a;
+			mesh->triangles[triangle_idx+1].b = *this->cells2d[i].vertex_b;
+			mesh->triangles[triangle_idx+1].c = *this->cells2d[i].vertex_c;
 
-			mesh->triangles[triangle_idx].sample_a = this->cells[i].sample_a;
-			mesh->triangles[triangle_idx].sample_b = this->cells[i].sample_c;
-			mesh->triangles[triangle_idx].sample_c = this->cells[i].sample_d;
+			mesh->triangles[triangle_idx].sample_a = this->cells2d[i].sample_a;
+			mesh->triangles[triangle_idx].sample_b = this->cells2d[i].sample_c;
+			mesh->triangles[triangle_idx].sample_c = this->cells2d[i].sample_d;
 
-			mesh->triangles[triangle_idx + 1].sample_a = this->cells[i].sample_a;
-			mesh->triangles[triangle_idx + 1].sample_b = this->cells[i].sample_b;
-			mesh->triangles[triangle_idx + 1].sample_c = this->cells[i].sample_c;
+			mesh->triangles[triangle_idx + 1].sample_a = this->cells2d[i].sample_a;
+			mesh->triangles[triangle_idx + 1].sample_b = this->cells2d[i].sample_b;
+			mesh->triangles[triangle_idx + 1].sample_c = this->cells2d[i].sample_c;
 		}
 	}
 
@@ -203,7 +213,7 @@ public:
 			for (int col = 0; col < this->cellDim.x; col++) {
 				int cell_idx = row * this->cellDim.x + col;
 
-				cell2d c = this->cells[cell_idx];
+				cell2d c = this->cells2d[cell_idx];
 
 				uint8_t vFlag = 0;
 
@@ -256,6 +266,83 @@ public:
 		// Shrink isoline array to correct size
 		line_mesh->size = isolineLineCount * sizeof(line);
 		line_mesh->lines = (line*)realloc(line_mesh->lines, line_mesh->size);
+	}
+
+	void MarchCubes(trimesh* isomesh, GLfloat isovalue) {
+		// Allocate oversised array for iso line mesh (resized later)
+		isomesh->size = (unsigned int)sqrt(this->pointDim.x * this->pointDim.y * this->pointDim.z * sizeof(triangle));
+		isomesh->triangles = (triangle*)malloc(isomesh->size);
+
+		// Count triangles in isomesh
+		cell3d tmp;
+		int triangle_count = 0;
+		for (int slice = 0; slice < this->pointDim.z-1; slice++) {
+			for (int row = 1; row < this->pointDim.y; row++) {
+				for (int col = 0; col < this->pointDim.x-1; col++) {
+					get3DCell(slice, row, col, &tmp);
+
+					uint8_t vFlag = 0;
+
+					for (int i = 0; i < 8; i++) {
+						if (tmp.scalars[i] >= isovalue) {
+							vFlag |= 0x1 << i;
+						}
+					}
+
+					uint8_t eFlag = mc_aiCubeEdgeFlags[vFlag];
+					point3 eInterp[12];
+					GLfloat alpha = 0;
+
+					unsigned int slice_size = (this->pointDim.y * this->pointDim.x);
+
+					for (int edge = 0; edge < 12; edge++) {
+						if (eFlag && (0x1 << edge)) {
+							int v1idx = mc_a2iEdgeConnection[edge][0];
+							int v2idx = mc_a2iEdgeConnection[edge][1];
+
+							point3 v1 = *tmp.vertices[v1idx];
+							point3 v2 = *tmp.vertices[v2idx];
+							GLfloat s1 = tmp.scalars[v1idx];
+							GLfloat s2 = tmp.scalars[v2idx];
+
+							alpha = (s2 - isovalue) / (s2 - s1);
+							eInterp[edge] = v1 * alpha + v2 * (1 - alpha);
+						}
+						else {
+							eInterp[edge] = point3(0);
+						}
+					}
+
+					for (int i = 0; i < 12; i+=3) {
+						int edge1 = mc_a2iTriangleConnectionTable[vFlag][i];
+						int edge2 = mc_a2iTriangleConnectionTable[vFlag][i+1];
+						int edge3 = mc_a2iTriangleConnectionTable[vFlag][i+2];
+
+
+						if (edge1 != -1) {
+							triangle_count++;
+							// If mesh memory allocation is full, expand allocation
+							if (isomesh->size < triangle_count * sizeof(triangle)) {
+								printf("Isomesh array full: resizing...\n");
+								isomesh->size *= 1.5;
+								isomesh->triangles = (triangle*)realloc(isomesh->triangles, isomesh->size);
+							}
+
+							triangle tri;
+							tri.a = eInterp[edge1];
+							tri.b = eInterp[edge2];
+							tri.c = eInterp[edge3];
+							
+							isomesh->triangles[triangle_count - 1] = tri;
+						}
+					}
+				}
+			}
+		}
+
+		// Reduce allocation to correct size
+		isomesh->size = triangle_count * sizeof(triangle);
+		isomesh->triangles = (triangle*)realloc(isomesh->triangles, isomesh->size);
 	}
 
 private:
@@ -311,14 +398,14 @@ private:
 	void generate2DCellSlice(unsigned int slice) {
 		int cell_count = this->cellDim.x * this->cellDim.y;
 		this->cellDim.bytes = cell_count * sizeof(cell2d);
-		this->cells = (cell2d*)malloc(this->cellDim.bytes);
+		this->cells2d = (cell2d*)malloc(this->cellDim.bytes);
 
 		for (int row = 1; row < this->pointDim.y; row++) {
 			for (int col = 0; col < this->pointDim.x - 1; col++) {
 				int cell_idx = (row - 1) * (this->pointDim.x - 1) + col;
 				assert(cell_idx < cell_count);
-				assert(this->cells != NULL);
-				get2DCell(slice, row, col, &this->cells[cell_idx]);
+				assert(this->cells2d != NULL);
+				get2DCell(slice, row, col, &this->cells2d[cell_idx]);
 			}
 		}
 	}
@@ -362,25 +449,74 @@ private:
 			rCell->sample_d = this->samples[slice_offset + (row - 1) * this->pointDim.x + col];
 		}
 	}
+
+	void get3DCell(GLuint slice, GLuint row, GLuint col, cell3d* rCell) {
+		/*
+		* Returns a 3D cell from the given point index, where the index is of the bottom-left-front
+		* point of the cell
+		* 
+		*   7______6
+		*  / |   / |
+		*  3 --- 2 | 
+		*  | /   |/ 5
+		*  0 --- 1
+		*
+		* Undefined for indices in the first row, or last column, or last slice of points
+		*/
+
+		if (row <= 0 || row >= this->pointDim.y || col >= (this->pointDim.x - 1) || col < 0 || slice < 0 || slice >= (this->pointDim.z - 1)) {
+			// Invalid index
+			for (int j = 0; j < 8; j++) { rCell->scalars[j] = 0; }
+			printf("Invalid idx for 3D cell: %d, %d, %d\n", slice, row, col);
+			return;
+		}
+		else {
+			cell2d front, back;
+			get2DCell(slice, row, col, &front);
+			get2DCell(slice + 1, row, col, &back);
+
+			rCell->scalars[0] = front.sample_a;
+			rCell->scalars[1] = front.sample_b;
+			rCell->scalars[2] = front.sample_c;
+			rCell->scalars[3] = front.sample_d;
+			rCell->scalars[4] = back.sample_a;
+			rCell->scalars[5] = back.sample_b;
+			rCell->scalars[6] = back.sample_c;
+			rCell->scalars[7] = back.sample_d;
+
+			rCell->vertices[0] = front.vertex_a;
+			rCell->vertices[1] = front.vertex_b;
+			rCell->vertices[2] = front.vertex_c;
+			rCell->vertices[3] = front.vertex_d;
+			rCell->vertices[4] = back.vertex_a;
+			rCell->vertices[5] = back.vertex_b;
+			rCell->vertices[6] = back.vertex_c;
+			rCell->vertices[7] = back.vertex_d;
+		}
+	}
 };
 
 GLuint ms_vao;
 GLuint ms_trimesh_vbo;
 GLuint ms_isoline_vbo;
+GLuint mc_isomesh_vbo;
 
 class Buffer {
 public:
 
 
-	Buffer(trimesh* gridSlice, isoline* isoLine) {
+	Buffer(trimesh* gridSlice, isoline* isoLine, trimesh* isomesh) {
 		glGenVertexArrays(1, &ms_vao);
 		glBindVertexArray(ms_vao);
 
 		glGenBuffers(1, &ms_trimesh_vbo);
 		glGenBuffers(1, &ms_isoline_vbo);
+		glGenBuffers(1, &mc_isomesh_vbo);
 
 		init_trimesh(gridSlice);
+		init_isomesh(isomesh);
 		init_isoLine(isoLine);
+
 	}
 
 	static void reset_trimesh_ptrs() {
@@ -409,6 +545,11 @@ public:
 		glBufferData(GL_ARRAY_BUFFER, gridSlice->size, gridSlice->triangles, GL_STATIC_DRAW);
 	}
 
+	static void init_isomesh(trimesh* isomesh) {
+		glBindBuffer(GL_ARRAY_BUFFER, mc_isomesh_vbo);
+		glBufferData(GL_ARRAY_BUFFER, isomesh->size, isomesh->triangles, GL_STATIC_DRAW);
+	}
+
 	static void init_isoLine(isoline* isoLine) {
 		// Initialize isoline buffer
 		glBindBuffer(GL_ARRAY_BUFFER, ms_isoline_vbo);
@@ -417,13 +558,14 @@ public:
 };
 
 bool g_recalculate_isoline = false;
-float g_isovalue = 0;
+float g_isovalue = 0.5;
 
 class App {
 public:
 	UniformGrid* grid;
 	isoline isoLineMesh;
 	trimesh gridMesh;
+	trimesh isomesh;
 	Buffer* buffer;
 
 	GLFWwindow* window;  // encapsulates both window and context
@@ -432,14 +574,15 @@ public:
 		grid = new UniformGrid("./Data/CT-Foot_256x256x256_8bit.raw", 256, 256, 256);
 		grid->generateTriMesh(&gridMesh, 128);
 		grid->MarchSquares(&isoLineMesh, 128, 0.5);
+		grid->MarchCubes(&isomesh, 0.5);
 
 		init_window();
 
 		glEnable(GL_DEPTH_TEST);
-		glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE); // = just explicitly use the DEFAULTS!
+		glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE); 
 
 		// Create buffer
-		this->buffer = new Buffer(&gridMesh, &isoLineMesh);
+		this->buffer = new Buffer(&gridMesh, &isoLineMesh, &isomesh);
 	}
 
 	int init_window() {
@@ -462,7 +605,6 @@ public:
 		// hook up (register) the GLFW framebuffer and keyboard callback functions
 		glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
 
-		// TODO: set keyboard callback handler here
 		glfwSetKeyCallback(window, key_callback);
 
 		GLenum glerr = glewInit();
@@ -492,7 +634,6 @@ public:
 			GLuint M_loc = glGetUniformLocation(g_ProgramID, "model");
 			GLuint V_loc = glGetUniformLocation(g_ProgramID, "view");
 			GLuint P_loc = glGetUniformLocation(g_ProgramID, "proj");
-			//printf("PID: %d\nM_loc: %d\n\n", g_ProgramID, M_loc);
 
 			glUniformMatrix4fv(M_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_modelMTX);
 			glUniformMatrix4fv(V_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_viewMTX);
@@ -504,10 +645,10 @@ public:
 				this->buffer->init_isoLine(&isoLineMesh);
 			}
 
-			glBindVertexArray(ms_vao); // since we only have a single VAO there's no need to (un)bind it every time, but we'll do so to demo good habits
+			glBindVertexArray(ms_vao); 
 			glBindBuffer(GL_ARRAY_BUFFER, ms_trimesh_vbo);
 			buffer->reset_trimesh_ptrs();
-			glDrawArrays(GL_TRIANGLES, 0, gridMesh.size); // draw the points
+			glDrawArrays(GL_TRIANGLES, 0, gridMesh.size); 
 
 			glBindBuffer(GL_ARRAY_BUFFER, ms_isoline_vbo);
 			buffer->reset_isoline_ptrs();
@@ -517,7 +658,36 @@ public:
 
 			glfwSwapBuffers(window);
 
-			// TODO: add function to check for input events (keyboard, mouse, etc)
+			glfwPollEvents();
+		}
+	}
+
+	void run_marching_cubes() {
+		while (!glfwWindowShouldClose(window))
+		{
+			glClearColor(0.0f, 0.4f, 0.6f, 1.0f);
+			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+
+			// get uniform locations & set uniforms in shader program and pass the model/view/proj matrices to shader
+			GLuint M_loc = glGetUniformLocation(g_ProgramID, "model");
+			GLuint V_loc = glGetUniformLocation(g_ProgramID, "view");
+			GLuint P_loc = glGetUniformLocation(g_ProgramID, "proj");
+
+			glUniformMatrix4fv(M_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_modelMTX);
+			glUniformMatrix4fv(V_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_viewMTX);
+			glUniformMatrix4fv(P_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_projMTX);
+
+			glBindVertexArray(ms_vao);
+			glBindBuffer(GL_ARRAY_BUFFER, mc_isomesh_vbo);
+			buffer->reset_trimesh_ptrs();
+			glDrawArrays(GL_TRIANGLES, 0, isomesh.size);
+
+			glBindVertexArray(0);
+			glFlush();
+
+			glfwSwapBuffers(window);
+
 			glfwPollEvents();
 		}
 	}
@@ -696,7 +866,7 @@ int main(int argc, char** argv)
 	app->init_shaders();
 
 	// main render loop
-	app->run_marching_squares();
+	app->run_marching_cubes();
 
 	glfwTerminate();
 	return 0;
