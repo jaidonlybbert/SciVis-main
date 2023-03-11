@@ -12,13 +12,18 @@ uniform mat4 model;
 uniform mat4 view;
 uniform mat4 proj;
 uniform mat3 normalTransform;
+
+layout (binding = 0) uniform sampler3D tex0;
   
 void main()
 {
 	// Position and normal calculations
 	gl_Position = proj * view * model * vec4(vPosition, 1.0);
 
-	fNormal = normalTransform * vNorm;
+	vec3 texcoord = vec3(vPosition.x, 1.f - vPosition.y, vPosition.z);
+	
+
+	fNormal = normalTransform * texture(tex0, texcoord).xyz;//normalTransform * vNorm;
 
 	eyeCoordVertexPosition = view * model * vec4(vPosition, 1.0);
 

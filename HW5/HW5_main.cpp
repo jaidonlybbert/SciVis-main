@@ -20,6 +20,8 @@
 #include "../shared/Loader.h"
 #include "../shared/MarchingSquaresCubes_DataTables.h"
 #include "../HW4/polar.h"
+#include <windows.h>
+#include "profileapi.h"
 //#include "buffer.h"
 
 // Define a helpful macro for handling offsets into buffer objects
@@ -69,7 +71,7 @@ glm::vec3 g_ambient(0.2f);
 glm::vec3 g_pointLightColor(1.0f);
 float g_shininess = 100;
 
-glm::vec3 g_pointLightPolarCoords(1.f, 0.f, 0);
+glm::vec3 g_pointLightPolarCoords(1.f, glm::pi<float>(), 3 * glm::pi<float>() / 2);
 glm::vec3 g_pointLightCartesian(polarToCartesianPoint(g_pointLightPolarCoords));
 
 // Enums
@@ -80,7 +82,9 @@ bool g_perspective_toggle = false;
 
 GLuint mytex;
 
-
+// Timing
+LARGE_INTEGER StartingTime, EndingTime, ElapsedMicroseconds;
+LARGE_INTEGER Frequency;
 
 
 struct line {
@@ -660,6 +664,7 @@ GLuint ms_vao;
 GLuint ms_trimesh_vbo;
 GLuint ms_isoline_vbo;
 GLuint mc_isomesh_vbo;
+GLuint mc_normal_texbuf;
 
 class Buffer {
 public:
@@ -676,6 +681,28 @@ public:
 		init_trimesh(gridSlice);
 		init_isomesh(isomesh);
 		init_isoLine(isoLine);
+	}
+
+	void init_normal_texture(glm::vec3* data) {
+		glActiveTexture(GL_TEXTURE0);
+		glGenTextures(1, &mc_normal_texbuf);
+		glEnable(GL_TEXTURE_3D);
+		glBindTextureUnit(0, mc_normal_texbuf);
+		glBindTexture(GL_TEXTURE_3D, mc_normal_texbuf);
+		glTexImage3D(GL_TEXTURE_3D, 0, GL_RGB32F, 256, 256, 256, 0, GL_RGB, GL_FLOAT, data);
+		glGenerateMipmap(GL_TEXTURE_3D);
+		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+		//bool texactive = glIsTexture(mc_normal_texbuf);
+
+		//glm::vec3* dbgImg = (glm::vec3*)malloc(256 * 256 * 256 * sizeof(glm::vec3));
+
+
+		//glBindTexture(GL_TEXTURE_3D, mc_normal_texbuf);
+		//glGetTexImage(GL_TEXTURE_3D, 0, GL_RGB, GL_FLOAT, dbgImg);
 
 	}
 
@@ -753,6 +780,7 @@ public:
 
 		// Create buffer
 		this->buffer = new Buffer(&gridMesh, &isoLineMesh, &isomesh);
+		this->buffer->init_normal_texture(grid->normals);
 	}
 
 	int init_window() {
@@ -855,9 +883,14 @@ public:
 			glUniform3fv(glGetUniformLocation(g_ProgramID, "pointLightColor"), 1, glm::value_ptr(g_pointLightColor));
 			glUniform3fv(glGetUniformLocation(g_ProgramID, "eyePosition"), 1, glm::value_ptr(g_eyePosCartesian));
 
+			glUniform1i(glGetUniformLocation(g_ProgramID, "tex0"), GL_TEXTURE0);
+
 			glBindVertexArray(ms_vao);
 			glBindBuffer(GL_ARRAY_BUFFER, mc_isomesh_vbo);
 			buffer->reset_mc_trimesh_ptrs();
+
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_3D, mc_normal_texbuf);
 			glDrawArrays(GL_TRIANGLES, 0, isomesh.size);
 
 			glBindVertexArray(0);
@@ -895,25 +928,31 @@ public:
 			break;
 		case GLFW_KEY_B:
 			if (action == GLFW_PRESS) {
-				g_modelMTX = glm::scale(g_modelMTX, glm::highp_vec3(2.0));
+				transform = glm::scale(transform, glm::highp_vec3(2.0));
+				g_modelMTX = transform * g_modelMTX;
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 				printf("KEY: B PRESSED => SCALE MODEL 2.0x");
 			}
 			break;
 		case GLFW_KEY_S:
 			if (action == GLFW_PRESS) {
-				g_modelMTX = glm::scale(g_modelMTX, glm::highp_vec3(0.5));
+
+				transform = glm::scale(transform, glm::highp_vec3(0.5));
+				g_modelMTX = transform * g_modelMTX;
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 				printf("KEY: S PRESSED => SCALE MODEL 0.5x");
 			}
 			break;
 		case GLFW_KEY_X:
 			if (action == GLFW_PRESS) {
 				float degrees = 45;
-				if (ENABLE_INPUT) {
+				if (false) {
 					std::cout << "Input degrees to rotate: ";
 					std::cin >> degrees;
 				}
 				transform = glm::rotate(transform, glm::radians(degrees), glm::vec3(1, 0, 0));
 				g_modelMTX = transform * g_modelMTX;
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 				printf("KEY: X PRESSED => ROTATE ABOUT X 45DEG");
 			}
 			break;
@@ -921,6 +960,7 @@ public:
 			if (action == GLFW_PRESS) {
 				transform = glm::rotate(transform, glm::radians(45.0f), glm::vec3(0, 1, 0));
 				g_modelMTX = transform * g_modelMTX;
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 				printf("KEY: Y PRESSED => ROTATE ABOUT Y 45DEG");
 			}
 			break;
@@ -928,6 +968,7 @@ public:
 			if (action == GLFW_PRESS) {
 				transform = glm::rotate(transform, glm::radians(45.0f), glm::vec3(0, 0, 1));
 				g_modelMTX = transform * g_modelMTX;
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 				printf("KEY: Z PRESSED => ROTATE ABOUT Z 45DEG");
 			}
 			break;
@@ -937,6 +978,7 @@ public:
 				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: N PRESSED => EYE.Z - 0.25\n");
 				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 			}
 			break;
 		case GLFW_KEY_F:
@@ -945,6 +987,7 @@ public:
 				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: F PRESSED => EYE.Z + 0.25\n");
 				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 			}
 			break;
 		case GLFW_KEY_LEFT:
@@ -953,6 +996,7 @@ public:
 				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: LEFT PRESSED => EYE.X - 1\n");
 				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 			}
 			break;
 		case GLFW_KEY_RIGHT:
@@ -961,6 +1005,7 @@ public:
 				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: RIGHT PRESSED => EYE.X + 1\n");
 				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 			}
 			break;
 		case GLFW_KEY_UP:
@@ -969,6 +1014,7 @@ public:
 				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: UP PRESSED => EYE.Y + 1\n");
 				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 			}
 			break;
 		case GLFW_KEY_DOWN:
@@ -977,25 +1023,27 @@ public:
 				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				printf("KEY: DOWN PRESSED => EYE.Y - 1\n");
 				printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 			}
 			break;
 		case GLFW_KEY_V:
 			if (action == GLFW_PRESS) {
 				g_perspective_toggle = !g_perspective_toggle;
-				g_eyePosCartesian.z = 10;
+				g_eyePosCartesian.z = 2;
 				g_eyePosCartesian.y = 0;
 				g_eyePosCartesian.x = 0;
 				g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vector);
 				if (g_perspective_toggle) {
 					printf("KEY: V PRESSED => TOGGLE TO PERSPECTIVE VIEW\n");
-					g_projMTX = glm::perspective((GLfloat)glm::radians(60.0f), (GLfloat)1.0, (GLfloat)(8), (GLfloat)(12));
+					g_projMTX = glm::perspective((GLfloat)glm::radians(60.0f), (GLfloat)1.0, (GLfloat)(1), (GLfloat)(3));
 					printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
 				}
 				else {
 					printf("KEY: V PRESSED => TOGGLE TO ORTHOGRAPHIC VIEW\n");
-					g_projMTX = glm::ortho(-2.0f, 2.0f, -2.0f, 2.0f, 8.0f, 12.0f);
+					g_projMTX = glm::ortho<GLfloat>(-1, 1, -1, 1, -1, 3);
 					printf("Camera Position: (%.2f, %.2f, %.2f)", g_eyePosCartesian.x, g_eyePosCartesian.y, g_eyePosCartesian.z);
 				}
+				g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 			}
 			break;
 		case GLFW_KEY_I:
@@ -1031,10 +1079,6 @@ public:
 		glViewport(0, 0, width, height);
 	}
 };
-
-
-
-
 
 int main(int argc, char** argv)
 {
