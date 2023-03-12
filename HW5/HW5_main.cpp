@@ -24,10 +24,9 @@
 #include "../shared/DDSLoader.h"
 #include "../shared/Loader.h"
 #include "../shared/MarchingSquaresCubes_DataTables.h"
-#include "../HW4/polar.h"
+#include "../shared/polar.h"
 #include <windows.h>
 #include "profileapi.h"
-//#include "buffer.h"
 
 // Define a helpful macro for handling offsets into buffer objects
 #define BUFFER_OFFSET( offset )   ((GLvoid*) (offset))
