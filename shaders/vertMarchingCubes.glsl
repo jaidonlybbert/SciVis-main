@@ -13,6 +13,7 @@ uniform mat4 view;
 uniform mat4 proj;
 uniform mat3 normalTransform;
 uniform vec3 dataDim; //x, y, z integer dimensions of dataset
+uniform int useTexNorm;
 
 layout (binding = 0) uniform sampler3D tex0;
   
@@ -28,8 +29,12 @@ void main()
 
 	gl_Position = proj * view * model * vec4(world_coord, 1.0);
 	
-
-	fNormal = normalTransform * texture(tex0, texcoord).xyz;
+	if (useTexNorm == 1) {
+		fNormal = normalTransform * texture(tex0, texcoord).xyz;
+	}
+	else {
+		fNormal = normalTransform * vNorm;
+	}
 
 	eyeCoordVertexPosition = view * model * vec4(world_coord, 1.0);
 

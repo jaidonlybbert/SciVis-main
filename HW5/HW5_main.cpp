@@ -3,7 +3,7 @@
 
 #define SQUARES_OR_CUBES 1  // 0 - SQUARES | 1 - CUBES
 #define HOST_OR_GPU_TEX 1   // 0 - HOST | 1 - GPU
-#define SLICE 75
+#define SLICE 100
 #define ISO_VAL_DEFAULT 0.5
 
 // core GL helper libs
@@ -370,19 +370,20 @@ public:
 							eInterp[edge] = v1 * alpha + v2 * (1 - alpha);
 
 							// Interpolate to get normal vector
-							glm::vec3 n1 = *cell.normals[v1idx];
-							glm::vec3 n2 = *cell.normals[v2idx];
+							if (HOST_OR_GPU_TEX == 0) {
+								glm::vec3 n1 = *cell.normals[v1idx];
+								glm::vec3 n2 = *cell.normals[v2idx];
+								nInterp[edge] = n1 + (n2 - n1) * ((eInterp[edge] - v1) / (v2 - v1));
 
-							nInterp[edge] = n1 + (n2 - n1) * ((eInterp[edge] - v1) / (v2 - v1));
-
-							if (v1.x == v2.x) {
-								nInterp[edge].x = n1.x;
-							}
-							if (v1.y == v2.y) {
-								nInterp[edge].y = n1.y;
-							}
-							if (v1.z == v2.z) {
-								nInterp[edge].z = n1.z;
+								if (v1.x == v2.x) {
+									nInterp[edge].x = n1.x;
+								}
+								if (v1.y == v2.y) {
+									nInterp[edge].y = n1.y;
+								}
+								if (v1.z == v2.z) {
+									nInterp[edge].z = n1.z;
+								}
 							}
 						}
 						else {
@@ -411,9 +412,11 @@ public:
 							tri.b = eInterp[edge2];
 							tri.c = eInterp[edge3];
 
-							tri.normal_a = nInterp[edge1];
-							tri.normal_b = nInterp[edge2];
-							tri.normal_c = nInterp[edge3];
+							if (HOST_OR_GPU_TEX == 0) {
+								tri.normal_a = nInterp[edge1];
+								tri.normal_b = nInterp[edge2];
+								tri.normal_c = nInterp[edge3];
+							}
 							
 							isomesh->triangles[triangle_count - 1] = tri;
 						}
@@ -800,7 +803,7 @@ public:
 		this->files[1] = new RawFile(engine, 256, 256, 256);
 		this->files[3] = new RawFile(tooth, 161, 94, 103);
 
-		grid = new UniformGrid(this->files[1]);
+		grid = new UniformGrid(this->files[3]);
 		grid->generateTriMesh(&gridMesh, SLICE);
 		grid->MarchSquares(&isoLineMesh, SLICE, g_isovalue);
 		grid->MarchCubes(&isomesh, g_isovalue);
@@ -910,12 +913,19 @@ public:
 			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
+			QueryPerformanceFrequency(&Frequency);
+			QueryPerformanceCounter(&StartingTime);
+
 			if (g_recalculate_isoline) {
 				g_recalculate_isoline = false;
+				QueryPerformanceFrequency(&Frequency);
+				QueryPerformanceCounter(&StartingTime);
 				free(isomesh.triangles); // Free existing mesh, if it exists
 				grid->MarchCubes(&isomesh, g_isovalue);
 				this->buffer->init_isomesh(&isomesh);
-				this->buffer->init_normal_texture(grid->normals, grid->pointDim.z, grid->pointDim.y, grid->pointDim.x);
+				if (HOST_OR_GPU_TEX == 1) {
+					this->buffer->init_normal_texture(grid->normals, grid->pointDim.z, grid->pointDim.y, grid->pointDim.x);
+				}
 			}
 
 			// get uniform locations & set uniforms in shader program and pass the model/view/proj matrices to shader
@@ -928,6 +938,7 @@ public:
 			glUniform3fv(glGetUniformLocation(g_ProgramID, "pointLightLocation"), 1, glm::value_ptr(g_pointLightCartesian));
 			glUniform3fv(glGetUniformLocation(g_ProgramID, "pointLightColor"), 1, glm::value_ptr(g_pointLightColor));
 			glUniform3fv(glGetUniformLocation(g_ProgramID, "eyePosition"), 1, glm::value_ptr(g_eyePosCartesian));
+			glUniform1i(glGetUniformLocation(g_ProgramID, "useTexNorm"), HOST_OR_GPU_TEX);
 
 			// Load data dimensions for "un-normalizing" coordinate values for non-square dimensional data
 			// The normalized coordinates are used for sampling the 3D normal texture in the shader
@@ -944,6 +955,11 @@ public:
 			glActiveTexture(GL_TEXTURE0);
 			glBindTexture(GL_TEXTURE_3D, mc_normal_texbuf);
 			glDrawArrays(GL_TRIANGLES, 0, isomesh.size);
+
+			QueryPerformanceCounter(&EndingTime);
+			ElapsedMicroseconds.QuadPart = EndingTime.QuadPart - StartingTime.QuadPart;
+			ElapsedMicroseconds.QuadPart *= 1000000;
+			ElapsedMicroseconds.QuadPart /= Frequency.QuadPart;
 
 			glBindVertexArray(0);
 			glFlush();
