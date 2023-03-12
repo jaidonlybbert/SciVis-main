@@ -12,20 +12,26 @@ uniform mat4 model;
 uniform mat4 view;
 uniform mat4 proj;
 uniform mat3 normalTransform;
+uniform vec3 dataDim; //x, y, z integer dimensions of dataset
 
 layout (binding = 0) uniform sampler3D tex0;
   
 void main()
 {
-	// Position and normal calculations
-	gl_Position = proj * view * model * vec4(vPosition, 1.0);
-
+	// Use normalized position for sampling 3d texture
 	vec3 texcoord = vec3(vPosition.x, 1.f - vPosition.y, vPosition.z);
+
+	// Position and normal calculations
+	// Un-normalize position vector to get world coordinates
+	float common_denom = max(max(dataDim.x, dataDim.y), dataDim.z);
+	vec3 world_coord = dataDim * vPosition / common_denom;
+
+	gl_Position = proj * view * model * vec4(world_coord, 1.0);
 	
 
-	fNormal = normalTransform * texture(tex0, texcoord).xyz;//normalTransform * vNorm;
+	fNormal = normalTransform * texture(tex0, texcoord).xyz;
 
-	eyeCoordVertexPosition = view * model * vec4(vPosition, 1.0);
+	eyeCoordVertexPosition = view * model * vec4(world_coord, 1.0);
 
 	fragCoord = gl_Position;
 }

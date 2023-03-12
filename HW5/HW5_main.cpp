@@ -1,6 +1,11 @@
 // HW5: Marching Squares, Marching Cubes, Colormapping
 // Jaidon Lybbert
 
+#define SQUARES_OR_CUBES 1  // 0 - SQUARES | 1 - CUBES
+#define HOST_OR_GPU_TEX 1   // 0 - HOST | 1 - GPU
+#define SLICE 75
+#define ISO_VAL_DEFAULT 0.5
+
 // core GL helper libs
 #include <glew.h>
 #include <glfw3.h>
@@ -162,6 +167,19 @@ struct dim {
 	unsigned int bytes; // number of bytes
 };
 
+class RawFile {
+public:
+	const char* filepath;
+	dim dim;
+
+	RawFile(const char* filepath, unsigned int depth, unsigned int height, unsigned int width) {
+		this->dim.z = depth;
+		this->dim.y = height;
+		this->dim.x = width;
+		this->filepath = filepath;
+	}
+};
+
 class UniformGrid {
 public:
 	/*
@@ -182,27 +200,27 @@ public:
 	GLfloat* samples;          // Array of samples for each point sample_i = f(point_i)
 	glm::vec3* normals;        // Array of grid normal vectors (normalized)
 
-	UniformGrid(const char* filename, GLuint depth, GLuint height, GLuint width) {
-		this->pointDim.z = depth;
-		this->pointDim.y = height;
-		this->pointDim.x = width;
+	UniformGrid(RawFile* fhand) {
+		this->pointDim.z = fhand->dim.z;
+		this->pointDim.y = fhand->dim.y;
+		this->pointDim.x = fhand->dim.x;
 
-		this->sampleDim.z = depth;
-		this->sampleDim.y = height;
-		this->sampleDim.x = width;
+		this->sampleDim.z = fhand->dim.z;
+		this->sampleDim.y = fhand->dim.y;
+		this->sampleDim.x = fhand->dim.x;
 
-		this->cellDim.z = depth - 1;
-		this->cellDim.y = height - 1;
-		this->cellDim.x = width - 1;
+		this->cellDim.z = fhand->dim.z - 1;
+		this->cellDim.y = fhand->dim.y - 1;
+		this->cellDim.x = fhand->dim.x - 1;
 
-		this->pointDim.bytes = depth * height * width * sizeof(point3);
-		this->sampleDim.bytes = depth * height * width * sizeof(GLfloat);
-		this->cellDim.bytes = (depth-1) * (height-1) * (width-1) * sizeof(cell2d);
+		this->pointDim.bytes = this->pointDim.z * this->pointDim.y * this->pointDim.x * sizeof(point3);
+		this->sampleDim.bytes = this->sampleDim.z * this->sampleDim.y * this->sampleDim.x * sizeof(GLfloat);
+		this->cellDim.bytes = (this->pointDim.z - 1) * (this->pointDim.y - 1) * (this->pointDim.x - 1) * sizeof(cell2d);
 
 		// Loads points & samples from file
-		loadRaw(filename);
+		loadRaw(fhand);
 		// Create cell array
-		generate2DCellSlice(128);
+		generate2DCellSlice(SLICE);
 		// Calculate normals
 		computeGridNormals();
 	}
@@ -308,7 +326,7 @@ public:
 
 	void MarchCubes(mc_trimesh* isomesh, GLfloat isovalue) {
 		// Allocate oversised array for iso line mesh (resized later)
-		isomesh->size = (unsigned int)sqrt(4 * this->pointDim.x * this->pointDim.y * this->pointDim.z * sizeof(mc_triangle));
+		isomesh->size = (unsigned int)(this->pointDim.x * this->pointDim.y * this->pointDim.z * sizeof(mc_triangle));
 		isomesh->triangles = (mc_triangle*)malloc(isomesh->size);
 
 		// Count triangles in isomesh
@@ -410,18 +428,18 @@ public:
 	}
 
 private:
-	void loadRaw(const char* filename) {
+	void loadRaw(RawFile* fhand) {
 		DDSLoader* ddsLoad = new DDSLoader();
 
 		unsigned int source_bytes;
-		uint8_t* rawData = ddsLoad->readRAWfile(filename, &source_bytes);
+		uint8_t* rawData = ddsLoad->readRAWfile(fhand->filepath, &source_bytes);
 		this->sampleDim.bytes = source_bytes * sizeof(GLfloat);
 		this->points = (point3*)malloc(this->pointDim.bytes);
 		this->samples = (GLfloat*)malloc(this->sampleDim.bytes);
 
 		uint8_t min;
 		uint8_t max;
-		findSliceExtrema(128, rawData, &min, &max);
+		findSliceExtrema(SLICE, rawData, &min, &max);
 
 		// Copy and normalize coordinates and sample values
 		for (int slice = 0; slice < this->pointDim.z; slice++) {
@@ -430,7 +448,9 @@ private:
 					int idx = slice * this->pointDim.y * this->pointDim.x + row * this->pointDim.x + col;
 					assert(idx < (this->sampleDim.x* this->sampleDim.y* this->sampleDim.z));
 					// Normalize raw data implicit coordinates & Flip y coordinate
-					this->points[idx] = point3((GLfloat)col, (GLfloat)(this->pointDim.y - row - 1), (GLfloat)slice) / 255.f;
+					this->points[idx] = point3((GLfloat)col / (this->pointDim.x - 1), 
+						                       (GLfloat)(this->pointDim.y - row - 1) / (this->pointDim.y - 1), 
+						                       (GLfloat)slice / (this->pointDim.z - 1));
 					// Normalize sample values
 					this->samples[idx] = (GLfloat)(rawData[idx] - min) / (GLfloat)(max - min); // normalized value 0.0-1.0;
 				}
@@ -683,13 +703,13 @@ public:
 		init_isoLine(isoLine);
 	}
 
-	void init_normal_texture(glm::vec3* data) {
+	void init_normal_texture(glm::vec3* data, int depth, int height, int width) {
 		glActiveTexture(GL_TEXTURE0);
 		glGenTextures(1, &mc_normal_texbuf);
 		glEnable(GL_TEXTURE_3D);
 		glBindTextureUnit(0, mc_normal_texbuf);
 		glBindTexture(GL_TEXTURE_3D, mc_normal_texbuf);
-		glTexImage3D(GL_TEXTURE_3D, 0, GL_RGB32F, 256, 256, 256, 0, GL_RGB, GL_FLOAT, data);
+		glTexImage3D(GL_TEXTURE_3D, 0, GL_RGB32F, width, height, depth, 0, GL_RGB, GL_FLOAT, data);
 		glGenerateMipmap(GL_TEXTURE_3D);
 		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT);
@@ -755,7 +775,9 @@ public:
 };
 
 bool g_recalculate_isoline = false;
-float g_isovalue = 0.5;
+float g_isovalue = ISO_VAL_DEFAULT;
+
+
 
 class App {
 public:
@@ -764,14 +786,24 @@ public:
 	trimesh gridMesh;
 	mc_trimesh isomesh;
 	Buffer* buffer;
+	RawFile* files[3];
 
 	GLFWwindow* window;  // encapsulates both window and context
 
 	App() {
-		grid = new UniformGrid("./Data/CT-Foot_256x256x256_8bit.raw", 256, 256, 256);
-		grid->generateTriMesh(&gridMesh, 128);
-		grid->MarchSquares(&isoLineMesh, 128, 0.5);
-		grid->MarchCubes(&isomesh, 0.5);
+
+		const char foot[] = "./Data/CT-Foot_256x256x256_8bit.raw";
+		const char engine[] = "./Data/Engine-CT_256x256x256_8bit.raw";
+		const char tooth[] = "./Data/tooth_103x94x161_uint8.raw";  // width x height x depth
+
+		this->files[0] = new RawFile(foot, 256, 256, 256);
+		this->files[1] = new RawFile(engine, 256, 256, 256);
+		this->files[3] = new RawFile(tooth, 161, 94, 103);
+
+		grid = new UniformGrid(this->files[1]);
+		grid->generateTriMesh(&gridMesh, SLICE);
+		grid->MarchSquares(&isoLineMesh, SLICE, g_isovalue);
+		grid->MarchCubes(&isomesh, g_isovalue);
 
 		init_window();
 
@@ -780,7 +812,7 @@ public:
 
 		// Create buffer
 		this->buffer = new Buffer(&gridMesh, &isoLineMesh, &isomesh);
-		this->buffer->init_normal_texture(grid->normals);
+		this->buffer->init_normal_texture(grid->normals, grid->pointDim.z, grid->pointDim.y, grid->pointDim.x);
 	}
 
 	int init_window() {
@@ -816,12 +848,18 @@ public:
 	{
 		CShader myShaderWrap("..\\shaders\\vertMarchingCubes.glsl", "..\\shaders\\fragMarchingCubes.glsl");
 
+		if (SQUARES_OR_CUBES == 0) {
+			myShaderWrap = CShader("..\\shaders\\vertMarchingSquares.glsl", "..\\shaders\\fragMarchingSquares.glsl");
+		}
+		
+
 		g_ProgramID = myShaderWrap.getProgram();
 
 		myShaderWrap.use();
 	}
 
 	void run_marching_squares() {
+		g_modelMTX = glm::translate(g_modelMTX, glm::vec3(-.5, -.5, -.5));
 		while (!glfwWindowShouldClose(window))
 		{
 			glClearColor(0.0f, 0.4f, 0.6f, 1.0f);
@@ -841,7 +879,7 @@ public:
 
 			if (g_recalculate_isoline) {
 				g_recalculate_isoline = false;
-				this->grid->MarchSquares(&isoLineMesh, 128, g_isovalue);
+				this->grid->MarchSquares(&isoLineMesh, SLICE, g_isovalue);
 				this->buffer->init_isoLine(&isoLineMesh);
 			}
 
@@ -872,6 +910,14 @@ public:
 			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
+			if (g_recalculate_isoline) {
+				g_recalculate_isoline = false;
+				free(isomesh.triangles); // Free existing mesh, if it exists
+				grid->MarchCubes(&isomesh, g_isovalue);
+				this->buffer->init_isomesh(&isomesh);
+				this->buffer->init_normal_texture(grid->normals, grid->pointDim.z, grid->pointDim.y, grid->pointDim.x);
+			}
+
 			// get uniform locations & set uniforms in shader program and pass the model/view/proj matrices to shader
 			glUniformMatrix4fv(glGetUniformLocation(g_ProgramID, "model"), GL_ONE, GL_FALSE, glm::value_ptr(g_modelMTX));
 			glUniformMatrix4fv(glGetUniformLocation(g_ProgramID, "view"), GL_ONE, GL_FALSE, glm::value_ptr(g_viewMTX));
@@ -882,6 +928,12 @@ public:
 			glUniform3fv(glGetUniformLocation(g_ProgramID, "pointLightLocation"), 1, glm::value_ptr(g_pointLightCartesian));
 			glUniform3fv(glGetUniformLocation(g_ProgramID, "pointLightColor"), 1, glm::value_ptr(g_pointLightColor));
 			glUniform3fv(glGetUniformLocation(g_ProgramID, "eyePosition"), 1, glm::value_ptr(g_eyePosCartesian));
+
+			// Load data dimensions for "un-normalizing" coordinate values for non-square dimensional data
+			// The normalized coordinates are used for sampling the 3D normal texture in the shader
+			// The un-normalized coordinates are computed in the shader, and used for the vertex positions
+			glm::vec3 datadim(this->grid->pointDim.x, this->grid->pointDim.y, this->grid->pointDim.z);
+			glUniform3fv(glGetUniformLocation(g_ProgramID, "dataDim"), 1, glm::value_ptr(datadim));
 
 			glUniform1i(glGetUniformLocation(g_ProgramID, "tex0"), GL_TEXTURE0);
 
@@ -1087,8 +1139,13 @@ int main(int argc, char** argv)
 	app->init_shaders();
 
 	// main render loop
-	app->run_marching_cubes();
-
+	if (SQUARES_OR_CUBES == 0) {
+		app->run_marching_squares();
+	}
+	else {
+		app->run_marching_cubes();
+	}
+	
 	glfwTerminate();
 	return 0;
 }

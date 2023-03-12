@@ -15,13 +15,14 @@ uniform float shininess; // shininess exponent for specular reflection
 uniform vec3 pointLightLocation;
 uniform vec3 pointLightColor;
 uniform vec3 eyePosition;
+uniform mat3 normalTransform;
 
 void main()
 {
 	vec3 norm = normalize(fNormal);
 
-	vec4 eyeCoordPointLightPosition = vec4(pointLightLocation, 1.0);
-	vec3 eyeCoordEyePosition = vec4(eyePosition, 1.0).xyz;
+	vec4 eyeCoordPointLightPosition = view * vec4(pointLightLocation, 1.0);
+	vec3 eyeCoordEyePosition = (view * vec4(eyePosition, 1.0)).xyz;
 	vec3 eyeDirection = normalize(eyeCoordEyePosition - eyeCoordVertexPosition.xyz);
 	vec4 vertexColor = vec4(vec3(0.5), 1.f);
 
@@ -51,7 +52,7 @@ void main()
 	vec3 r = reflect(-pointLightDirection, norm);
 	vec3 Is_p = ks * max(0.0, pow(dot(r, eyeDirection), shiny * 128)) * pointLightColor;
 
-	vec3 pLightIntensity = Id_p +Ia_p+Is_p;
+	vec3 pLightIntensity = Id_p; //+Ia_p+Is_p;
 	vec3 LightIntensity = pLightIntensity + globalAmbient;
 	//FragColor = vertexColor;
 	FragColor = vec4(min(vertexColor.rgb * LightIntensity, vec3(1.0)), vertexColor.a);
