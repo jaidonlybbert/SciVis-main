@@ -11,6 +11,7 @@
 #include <glfw3.h>
 #include <stdio.h>
 #include <iostream>
+#include <fstream>
 
 ////#include GLM GL Math header library
 #include <glm.hpp>
@@ -27,6 +28,33 @@
 #include "../shared/polar.h"
 #include <windows.h>
 #include "profileapi.h"
+
+
+/* //////////////////////////////////
+ * HW 6 PROCEDURE
+ * 1. Implement DVR (parallel rays cast orthogonally)
+ *		- Store volume dataset in 3D texture (ref. L8 S21)
+ *		- Use post-classification transfer function - interpolated values in fshader input to transfer func f : s -> rgba
+ *      - Ray casting - front to back recursive composting alg. (ref. L7 S23, L8 S18, L8 S19 & S22)
+ *		- Number of Rays = viewport width x height
+ *		- For each ray define quad parallel to view plane (ref. L8 S22)
+ * 2. Allow user to switch ray functions: maximum intensity projection (MIP), Xray, and iso-surface
+ * 3. Apply blending using (A) channel for transparency
+ *		- Automatic blending by opengl in fragment shader
+ * 4. Support text-file format for user input transfer function f : Scalar -> {R, G, B, A}
+ *		- Loaded from file into custom struct/array to be passed to shaders or 1D texture
+ *		- Format as:
+ *		- N // number of transfer function point lines
+ *		- ISOVALUE R G B A
+ *
+ * Testing
+ * 1. Use "test spheres" volume data
+ *		- Should see concentric spheres of multiple colors
+ *		- Histogram the sphere data to find where scalar values transition
+ *		  - Spherical distribution of values where (ds/dr, ds/dphi, ds/dtheta) peaks are transitions
+ * 
+ * 
+*////////////////////////////////////////
 
 // Define a helpful macro for handling offsets into buffer objects
 #define BUFFER_OFFSET( offset )   ((GLvoid*) (offset))
@@ -179,6 +207,101 @@ public:
 	}
 };
 
+class TransferFunction {
+public:
+	struct point {
+		unsigned int scalar;
+		glm::vec4 color;
+	};
+
+	point* points;
+	glm::vec4 texture[256];
+	unsigned int length;
+	float s_max, s_min;
+
+	TransferFunction(const char* filepath) {
+		/*
+		* Loads transfer function from a file
+		* 
+		* File format as follows:
+		*	First line contains number of transfer function points
+		*	All other lines are groups of 5 floats (Scalar, R, G, B, A)
+		* 
+		* Example
+		* 11
+		* 0 0 0 0 0
+		* 30 0.3 0.25 0.05 0.1
+		* 31 0.31 0.0 0.1 0.1
+		* 35 0.4 0.0 0.1 0.65
+		* 40 0.44 0.0 0.12 0.15
+		* 55 0.5 0.5 0.3 0.17
+		* 60 0.95 0.9 0.35 0.85
+		* 65 0.55 0.5 0.4 0.2
+		* 199 0.8 0.78 0.7 0.22
+		* 200 0.8 0.78 0.7 0.95
+		* 255 1 1 1 1
+		*/
+		{
+			std::ifstream my_file;
+			my_file.open(filepath, std::ios::in);
+			if (!my_file) {
+				std::cout << "File not created!";
+				exit(1);
+			}
+
+			float a, b, c, d;
+
+			my_file >> this->length;
+
+			points = (point*)malloc(this->length * sizeof(point));
+
+			// Parse points, and record max & min scalar values
+			this->s_min = 255;
+			this->s_max = 0;
+			char newline;
+			for (int i = 0; i < this->length; i++) {
+				my_file >> points[i].scalar >> points[i].color.r >> points[i].color.g >> 
+											   points[i].color.b >> points[i].color.a;
+				if (points[i].scalar < this->s_min) {
+					this->s_min = points[i].scalar;
+				}
+				if (points[i].scalar > this->s_max) {
+					this->s_max = points[i].scalar;
+				}
+			}
+
+			my_file.close();
+		}
+
+		create_texture();
+	}
+
+	void create_texture() {
+		/*
+		* Generates a texture representing the transfer function f : {s} -> {r, g, b, a}
+		* 
+		* An array of 255 rgba values is sent to the texture unit for color lookups in the fragment shader
+		*/
+
+		int point_iterator = 0;
+
+		assert(this->points[0].scalar == 0);
+		assert(this->points[this->length - 1].scalar == 255);
+
+		for (int i = 0; i < 256; i++) {
+			if (this->points[point_iterator].scalar == i) {
+				this->texture[i] = this->points[point_iterator].color;
+				point_iterator++;
+			}
+			else { // interpolate
+				this->texture[i] = (float)(i - this->points[point_iterator - 1].scalar) * (this->points[point_iterator].color - this->points[point_iterator - 1].color) /
+					(float)(this->points[point_iterator].scalar - this->points[point_iterator - 1].scalar);
+			}
+			
+		}
+	}
+};
+
 class UniformGrid {
 public:
 	/*
@@ -324,7 +447,7 @@ public:
 	}
 
 	void MarchCubes(mc_trimesh* isomesh, GLfloat isovalue) {
-		// Allocate oversised array for iso line mesh (resized later)
+		// Allocate array for iso line mesh (resized as needed)
 		isomesh->size = (unsigned int)(this->pointDim.x * this->pointDim.y * this->pointDim.z * sizeof(mc_triangle));
 		isomesh->triangles = (mc_triangle*)malloc(isomesh->size);
 
@@ -779,8 +902,6 @@ public:
 bool g_recalculate_isoline = false;
 float g_isovalue = ISO_VAL_DEFAULT;
 
-
-
 class App {
 public:
 	UniformGrid* grid;
@@ -789,6 +910,7 @@ public:
 	mc_trimesh isomesh;
 	Buffer* buffer;
 	RawFile* files[3];
+	TransferFunction* tf;
 
 	GLFWwindow* window;  // encapsulates both window and context
 
@@ -797,6 +919,8 @@ public:
 		const char foot[] = "./Data/CT-Foot_256x256x256_8bit.raw";
 		const char engine[] = "./Data/Engine-CT_256x256x256_8bit.raw";
 		const char tooth[] = "./Data/tooth_103x94x161_uint8.raw";  // width x height x depth
+
+		this->tf = new TransferFunction("./Data/TransferFunc.txt");
 
 		this->files[0] = new RawFile(foot, 256, 256, 256);
 		this->files[1] = new RawFile(engine, 256, 256, 256);
