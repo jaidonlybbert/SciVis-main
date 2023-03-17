@@ -1,13 +1,17 @@
 // HW6: DVR - Ray Casting
 // Jaidon Lybbert
 
-#define SQUARES_OR_CUBES 1  // 0 - SQUARES | 1 - CUBES
+// Algorithm selection
+#define SQUARES_OR_CUBES 1  // 0 - SQUARES | 1 - CUBES <<< Overidden by RAYMARCHING
+#define RAYMARCHING 1       // 1 - Run raymarching alg. <<< Overrides SQUARES_OR_CUBES when RAYMARCHING is 1
+
+// Marching squares specific
 #define HOST_OR_GPU_TEX 1   // 0 - HOST | 1 - GPU
 #define SLICE 100
 #define ISO_VAL_DEFAULT 0.5
-#define RAYMARCHING 1            // 1 - Run raymarching alg.
-#define RAY_FUNC (GLint)0        // 0 - MIP, 1 - XRAY, 2 - ISOSURFACE
+#define RAY_FUNC (GLint)0        // 0 - MIP, 1 - XRAY, 2 - ISOSURFACE, 3 - FRONT-TO-BACK COMPOSITING
 #define RAY_STEPS (GLfloat)100.0 // Number of steps for ray to take through the volume
+#define DATASET 4 // 0 - foot, 1 - engine, 2 - tooth, 3 - spheres, 4 - head
 
 // core GL helper libs
 #include <glew.h>
@@ -41,7 +45,7 @@
  *      - Ray casting - front to back recursive compositing alg. (ref. L7 S23, L8 S18, L8 S19 & S22)
  *		- Number of Rays = viewport width x height
  *		- For each ray define quad parallel to view plane (ref. L8 S22)
- * 2. Allow user to switch ray functions: maximum intensity projection (MIP), Xray, and iso-surface
+ * 2. Allow user to switch ray functions: maximum intensity projection (MIP), Xray, and iso-surface (L7 S23, L8 S18)
  * 3. Apply blending using (A) channel for transparency
  *		- Automatic blending by opengl in fragment shader
  * 4. Support text-file format for user input transfer function f : Scalar -> {R, G, B, A}
@@ -1075,7 +1079,7 @@ public:
 		this->files[3] = new RawFile(spheres, 129, 129, 129);
 		this->files[4] = new RawFile(head, 256, 256, 256);
 
-		grid = new UniformGrid(this->files[4]);
+		grid = new UniformGrid(this->files[DATASET]);
 		grid->generateTriMesh(&gridMesh, SLICE);
 		grid->MarchSquares(&isoLineMesh, SLICE, g_isovalue);
 		grid->MarchCubes(&isomesh, g_isovalue);
@@ -1147,6 +1151,7 @@ public:
 		rm_buffer->init_tf_texture(this->tf->texture, this->tf->tex_length);
 
 		glm::vec3 ray_direction = glm::vec3(0, 0, 1); // march in +z direction w.r.t. 3D volume texture coords
+		float isoval = ISO_VAL_DEFAULT;
 
 		while (!glfwWindowShouldClose(window))
 		{
@@ -1155,16 +1160,13 @@ public:
 			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
 			// get uniform locations & set uniforms in shader program and pass the model/view/proj matrices to shader
-			GLuint M_loc = glGetUniformLocation(g_ProgramID, "model");
-			GLuint V_loc = glGetUniformLocation(g_ProgramID, "view");
-			GLuint P_loc = glGetUniformLocation(g_ProgramID, "proj");
-
-			glUniformMatrix4fv(M_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_modelMTX);
-			glUniformMatrix4fv(V_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_viewMTX);
-			glUniformMatrix4fv(P_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_projMTX);
+			glUniformMatrix4fv(glGetUniformLocation(g_ProgramID, "model"), GL_ONE, GL_FALSE, glm::value_ptr(g_modelMTX));
+			glUniformMatrix4fv(glGetUniformLocation(g_ProgramID, "view"), GL_ONE, GL_FALSE, glm::value_ptr(g_viewMTX));
+			glUniformMatrix4fv(glGetUniformLocation(g_ProgramID, "proj"), GL_ONE, GL_FALSE, glm::value_ptr(g_projMTX));
 			glUniform1i(glGetUniformLocation(g_ProgramID, "ray_func"), RAY_FUNC);
 			glUniform1f(glGetUniformLocation(g_ProgramID, "step_size"), 1.f / RAY_STEPS);
 			glUniform3fv(glGetUniformLocation(g_ProgramID, "ray_dir"), 1, glm::value_ptr(ray_direction));
+			glUniform1f(glGetUniformLocation(g_ProgramID, "iso_val"), isoval);
 
 			glUniform1i(glGetUniformLocation(g_ProgramID, "tex0"), GL_TEXTURE0);
 			glUniform1i(glGetUniformLocation(g_ProgramID, "tf"), GL_TEXTURE1);
@@ -1475,7 +1477,16 @@ int main(int argc, char** argv)
 
 	app->init_shaders();
 
-	app->run_raymarching();
+	if (RAYMARCHING) {
+		app->run_raymarching();
+	}
+	else if (SQUARES_OR_CUBES) {
+		app->run_marching_cubes();
+	}
+	else {
+		app->run_marching_squares();
+	}
+	
 
 	glfwTerminate();
 	return 0;

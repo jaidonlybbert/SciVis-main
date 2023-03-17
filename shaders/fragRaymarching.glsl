@@ -10,9 +10,10 @@ in vec3 volume_texcoord;
 // MVP transforms
 uniform mat4 model;
 uniform mat4 view;
-uniform int ray_func;    // 0 - MIP, 1 - XRAY, 2 - ISOSURFACE
+uniform int ray_func;    // 0 - MIP, 1 - XRAY, 2 - ISOSURFACE, 3 - FRONT-TO-BACK COMPOSITING
 uniform vec3 ray_dir;    // direction of ray
 uniform float step_size; // distance for ray to travel for each step through volume
+uniform float iso_val;   // iso value for iso-surface extraction
 
 //uniform vec3 globalAmbient; // Ambient lighting coefficient
 //uniform float shininess; // shininess exponent for specular reflection
@@ -42,16 +43,63 @@ void main()
 	vec3 ci = raysamp.rgb * step_size;
 	vec3 Cf = ci * alpha; // Accumulated final color
 
-	for (float i = step_size; i < 1.0; i += step_size) {
-		raysamp = texture(tf, texture(tex0, raypos).x);
-		ci = raysamp.rgb * step_size;
-		Cf += alpha * ci;
-		alpha *= (1 - raysamp.a * step_size);
-		if (alpha <= 0.0) {
-			break;
+	if (ray_func == 0) { // MIP
+		Cf = vec3(0); // default color
+		float max_scalar = 0.0;
+		// Step through and track the maximum value encountered
+		for (float i = 0.2; i < 0.8; i += step_size) {
+			float scalar_sample = texture(tex0, raypos).x;
+			if (scalar_sample > max_scalar) {
+				max_scalar = scalar_sample;
+			}
+			raypos += (ray_dir * step_size);
 		}
-		raypos += (ray_dir * step_size);
+		vec4 raysamp = texture(tf, max_scalar);
+		Cf = raysamp.rgb;
 	}
+	else if (ray_func == 1) { // XRAY
+		float scalar_avg = 0;
+		float scalar_sum = 0;
+		int step_count = 0;
+		for (float i = step_size; i < 1.0; i += step_size) {
+			scalar_sum += texture(tex0, raypos).x;
+			raypos += (ray_dir * step_size);
+			step_count += 1;
+		}
+
+		scalar_avg = scalar_sum / step_count;
+		Cf = vec3(scalar_avg);//texture(tf, scalar_avg).rgb;
+	}
+	else if (ray_func == 2) {
+		Cf = vec3(0); // default color, if isovalue is never hit
+		for (float i = step_size; i < 1.0; i += step_size) {
+			float scalar_sample = texture(tex0, raypos).x;
+			if (scalar_sample >= iso_val) {
+				raysamp = texture(tf, scalar_sample);
+				Cf = raysamp.rgb;
+				break;
+			}
+			else {
+				raypos += (ray_dir * step_size);
+			}
+		}
+	}
+	else if (ray_func == 3) {
+		for (float i = step_size; i < 1.0; i += step_size) {
+			raysamp = texture(tf, texture(tex0, raypos).x);
+			ci = raysamp.rgb * step_size;
+			Cf += alpha * ci;
+			alpha *= (1 - raysamp.a * step_size);
+			if (alpha <= 0.0) {
+				break;
+			}
+			raypos += (ray_dir * step_size);
+		}
+	}
+	else {
+		Cf = vec4(1.f).rgb;
+	}
+
 
 	FragColor = vec4(Cf, 1.0);
 
