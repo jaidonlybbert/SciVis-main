@@ -5,7 +5,7 @@ layout (location = 0) in vec3 vPosition; // the position variable has attribute 
 
 out vec4 fragCoord;
 //out vec3 fNormal;
-out float texcoord;
+out vec3 volume_texcoord;
 //smooth out vec4 eyeCoordVertexPosition;
 
 // MVP transforms
@@ -16,7 +16,7 @@ uniform mat4 proj;
 //uniform vec3 dataDim; //x, y, z integer dimensions of dataset
 //uniform int useTexNorm;
 
-layout (binding = 0) uniform sampler3D tex0;
+
 
   
 void main()
@@ -30,9 +30,9 @@ void main()
 	//vec3 world_coord = dataDim * vPosition / common_denom;
 
 	
-
+	volume_texcoord = vPosition;
 	gl_Position = proj * view * model * vec4(vPosition, 1.0);
-	texcoord = vPosition.x;
+	fragCoord = gl_Position;
 	
 	//if (useTexNorm == 1) {
 	//	fNormal = normalTransform * texture(tex0, texcoord).xyz;
@@ -42,6 +42,4 @@ void main()
 	//}
 
 	//eyeCoordVertexPosition = view * model * vec4(world_coord, 1.0);
-
-	fragCoord = gl_Position;
 }

@@ -3,13 +3,16 @@
 out vec4 FragColor;
   
 in vec4 fragCoord;
-in float texcoord;
+in vec3 volume_texcoord;
 //in vec3 fNormal;
 //smooth in vec4 eyeCoordVertexPosition;
 
 // MVP transforms
 uniform mat4 model;
 uniform mat4 view;
+uniform int ray_func;    // 0 - MIP, 1 - XRAY, 2 - ISOSURFACE
+uniform vec3 ray_dir;    // direction of ray
+uniform float step_size; // distance for ray to travel for each step through volume
 
 //uniform vec3 globalAmbient; // Ambient lighting coefficient
 //uniform float shininess; // shininess exponent for specular reflection
@@ -18,6 +21,7 @@ uniform mat4 view;
 //uniform vec3 eyePosition;
 //uniform mat3 normalTransform;
 
+layout(binding = 0) uniform sampler3D tex0;
 layout(binding = 1) uniform sampler1D tf;
 
 void main()
@@ -27,7 +31,29 @@ void main()
 	//vec4 eyeCoordPointLightPosition = view * vec4(pointLightLocation, 1.0);
 	//vec3 eyeCoordEyePosition = (view * vec4(eyePosition, 1.0)).xyz;
 	//vec3 eyeDirection = normalize(eyeCoordEyePosition - eyeCoordVertexPosition.xyz);
-	vec4 vertexColor = vec4(vec3(0.5), 1.f);
+	
+	// Raymarching
+	//vec4 vertexColor = vec4(vec3(0.5), 1.f);
+
+
+	vec3 raypos = volume_texcoord + (ray_dir * step_size); // Position along ray
+	vec4 raysamp = texture(tf, texture(tex0, raypos).x); // Color from transfer func
+	float alpha = 1 - raysamp.a * step_size; // Accumulated alpha term
+	vec3 ci = raysamp.rgb * step_size;
+	vec3 Cf = ci * alpha; // Accumulated final color
+
+	for (float i = step_size; i < 1.0; i += step_size) {
+		raysamp = texture(tf, texture(tex0, raypos).x);
+		ci = raysamp.rgb * step_size;
+		Cf += alpha * ci;
+		alpha *= (1 - raysamp.a * step_size);
+		if (alpha <= 0.0) {
+			break;
+		}
+		raypos += (ray_dir * step_size);
+	}
+
+	FragColor = vec4(Cf, 1.0);
 
 	// chrome
 	//vec3 ka = vec3(0.25, 0.25, 0.25); 
@@ -68,6 +94,5 @@ void main()
 	//if (false) {
 	//    FragColor = vec4(0, 1, 0, 1);
 	//}
-	FragColor = vertexColor;
-	FragColor = texture(tf, texcoord + 0.5);
+	
 }

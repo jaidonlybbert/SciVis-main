@@ -5,7 +5,9 @@
 #define HOST_OR_GPU_TEX 1   // 0 - HOST | 1 - GPU
 #define SLICE 100
 #define ISO_VAL_DEFAULT 0.5
-#define RAYMARCHING 1       // 1 - Run raymarching alg.
+#define RAYMARCHING 1            // 1 - Run raymarching alg.
+#define RAY_FUNC (GLint)0        // 0 - MIP, 1 - XRAY, 2 - ISOSURFACE
+#define RAY_STEPS (GLfloat)100.0 // Number of steps for ray to take through the volume
 
 // core GL helper libs
 #include <glew.h>
@@ -36,7 +38,7 @@
  * 1. Implement DVR (parallel rays cast orthogonally)
  *		- Store volume dataset in 3D texture (ref. L8 S21)
  *		- Use post-classification transfer function - interpolated values in fshader input to transfer func f : s -> rgba
- *      - Ray casting - front to back recursive composting alg. (ref. L7 S23, L8 S18, L8 S19 & S22)
+ *      - Ray casting - front to back recursive compositing alg. (ref. L7 S23, L8 S18, L8 S19 & S22)
  *		- Number of Rays = viewport width x height
  *		- For each ray define quad parallel to view plane (ref. L8 S22)
  * 2. Allow user to switch ray functions: maximum intensity projection (MIP), Xray, and iso-surface
@@ -375,11 +377,15 @@ public:
 				point_iterator++;
 			}
 			else { // interpolate
-				this->texture[i] = (float)(i - this->points[point_iterator - 1].scalar) * (this->points[point_iterator].color - this->points[point_iterator - 1].color) /
+				this->texture[i] = this->points[point_iterator - 1].color + 
+					(float)(i - this->points[point_iterator - 1].scalar) *
+					(this->points[point_iterator].color - this->points[point_iterator - 1].color) /
 					(float)(this->points[point_iterator].scalar - this->points[point_iterator - 1].scalar);
 			}
 			
 		}
+
+		int x = 0;
 	}
 };
 
@@ -1048,7 +1054,7 @@ public:
 	trimesh gridMesh;
 	mc_trimesh isomesh;
 	Buffer* buffer;
-	RawFile* files[3];
+	RawFile* files[5];
 	TransferFunction* tf;
 
 	GLFWwindow* window;  // encapsulates both window and context
@@ -1058,14 +1064,18 @@ public:
 		static const char foot[] = "./Data/CT-Foot_256x256x256_8bit.raw";
 		static const char engine[] = "./Data/Engine-CT_256x256x256_8bit.raw";
 		static const char tooth[] = "./Data/tooth_103x94x161_uint8.raw";  // width x height x depth
+		static const char spheres[] = "./Data/spheresymm_vol_129x129x129_uint8.raw";
+		static const char head[] = "./Data/MRI-Head_256x256x256_8bit.raw";
 
 		this->tf = new TransferFunction("./Data/TransferFunc.txt");
 
 		this->files[0] = new RawFile(foot, 256, 256, 256);
 		this->files[1] = new RawFile(engine, 256, 256, 256);
 		this->files[2] = new RawFile(tooth, 161, 94, 103);
+		this->files[3] = new RawFile(spheres, 129, 129, 129);
+		this->files[4] = new RawFile(head, 256, 256, 256);
 
-		grid = new UniformGrid(this->files[2]);
+		grid = new UniformGrid(this->files[4]);
 		grid->generateTriMesh(&gridMesh, SLICE);
 		grid->MarchSquares(&isoLineMesh, SLICE, g_isovalue);
 		grid->MarchCubes(&isomesh, g_isovalue);
@@ -1133,8 +1143,10 @@ public:
 		trimesh_verts rm_surrogate_mesh = rm_surrogate_plane->getUncoloredMesh();
 		Buffer* rm_buffer = new Buffer(&rm_surrogate_mesh);
 
-		//rm_buffer->init_volume_texture(this->grid->samples, this->grid->sampleDim.z, this->grid->sampleDim.y, this->grid->sampleDim.x);
+		rm_buffer->init_volume_texture(this->grid->samples, this->grid->sampleDim.z, this->grid->sampleDim.y, this->grid->sampleDim.x);
 		rm_buffer->init_tf_texture(this->tf->texture, this->tf->tex_length);
+
+		glm::vec3 ray_direction = glm::vec3(0, 0, 1); // march in +z direction w.r.t. 3D volume texture coords
 
 		while (!glfwWindowShouldClose(window))
 		{
@@ -1150,6 +1162,9 @@ public:
 			glUniformMatrix4fv(M_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_modelMTX);
 			glUniformMatrix4fv(V_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_viewMTX);
 			glUniformMatrix4fv(P_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_projMTX);
+			glUniform1i(glGetUniformLocation(g_ProgramID, "ray_func"), RAY_FUNC);
+			glUniform1f(glGetUniformLocation(g_ProgramID, "step_size"), 1.f / RAY_STEPS);
+			glUniform3fv(glGetUniformLocation(g_ProgramID, "ray_dir"), 1, glm::value_ptr(ray_direction));
 
 			glUniform1i(glGetUniformLocation(g_ProgramID, "tex0"), GL_TEXTURE0);
 			glUniform1i(glGetUniformLocation(g_ProgramID, "tf"), GL_TEXTURE1);
