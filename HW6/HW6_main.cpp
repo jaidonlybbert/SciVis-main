@@ -5,6 +5,7 @@
 #define HOST_OR_GPU_TEX 1   // 0 - HOST | 1 - GPU
 #define SLICE 100
 #define ISO_VAL_DEFAULT 0.5
+#define RAYMARCHING 1       // 1 - Run raymarching alg.
 
 // core GL helper libs
 #include <glew.h>
@@ -118,6 +119,18 @@ GLuint mytex;
 LARGE_INTEGER StartingTime, EndingTime, ElapsedMicroseconds;
 LARGE_INTEGER Frequency;
 
+// Marching Squares & Marching Cubes buffer objects
+GLuint ms_vao;
+GLuint ms_trimesh_vbo;
+GLuint ms_isoline_vbo;
+GLuint mc_isomesh_vbo;
+GLuint mc_normal_texbuf;
+
+// Raymarching buffer objects
+GLuint rm_vao;
+GLuint rm_surrogate_plane_vbo;
+GLuint rm_volume_data_texbuf;
+GLuint rm_transfer_func_texbuf;
 
 struct line {
 	point3 a;
@@ -138,6 +151,15 @@ struct triangle {
 	GLfloat sample_b;
 	point3 c;
 	GLfloat sample_c;
+};
+
+struct triangle_verts {
+	glm::vec3 a, b, c;
+};
+
+struct trimesh_verts {
+	unsigned int size; //bytes
+	triangle_verts* triangles;
 };
 
 struct trimesh {
@@ -194,6 +216,62 @@ struct dim {
 	unsigned int bytes; // number of bytes
 };
 
+class Plane {
+public:
+	glm::vec2 dim;
+	glm::vec2 subdivisions;
+	glm::vec3 normal, up, position;
+
+	Plane(glm::vec2 dim, glm::vec2 subdivisions, glm::vec3 normal, glm::vec3 up, glm::vec3 position) {
+		/*
+		* Constructs a plane with specified dimensions and orientation
+		*/
+		this->dim = dim; // dimensions of the plane in either direction
+		this->subdivisions = subdivisions; // subdivisions in each dimension of the plane (0 means one big cell, 1 is split in half, etc.)
+		this->normal = normal; // direction of the normal vector of the plane
+		this->up = up; // direction of 'up' when viewing from direction of normal - in world coordinates
+		this->position = position; // bottom left corner
+	}
+
+	trimesh getColoredMesh(glm::vec3 color) {
+		;
+	}
+
+	trimesh_verts getUncoloredMesh() {
+		/*
+		* Returns vertex array for a triangularized uncolored plane
+		*/
+		trimesh_verts mesh;
+		mesh.size = (this->subdivisions.r + 1) * (this->subdivisions.s + 1) * 2 * sizeof(triangle_verts);
+		mesh.triangles = (triangle_verts*)malloc(mesh.size);
+
+		glm::vec3 r, s; // Stepping vectors pointing in the 'right' and 'up' directions when viewing the plane from the direction of the plane's normal vector
+		r = -glm::normalize(glm::cross(this->normal, this->up)) * dim.r / (subdivisions.r + 1);
+		s = glm::normalize(this->up) * dim.s / (subdivisions.s + 1);
+
+		// Iterate over cells, and construct mesh starting from bottom left corner
+		int row_stride = 2 * ((int)this->subdivisions.r + 1);
+		int col_stride = 2;
+		for (int row = 0; row < this->subdivisions.s + 1; row++) {
+			for (int col = 0; col < this->subdivisions.r + 1; col++) {
+				glm::vec3 left_corner = this->position + ((float)col * r) + ((float)row * s);
+
+				mesh.triangles[row * row_stride + col * col_stride].a = left_corner;
+				mesh.triangles[row * row_stride + col * col_stride].b = left_corner + r;
+				mesh.triangles[row * row_stride + col * col_stride].c = left_corner + r + s;
+
+				mesh.triangles[row * row_stride + col * col_stride + 1].a = left_corner;
+				mesh.triangles[row * row_stride + col * col_stride + 1].b = left_corner + r + s;
+				mesh.triangles[row * row_stride + col * col_stride + 1].c = left_corner + s;
+			}
+		}
+
+		return mesh;
+	}
+
+
+};
+
 class RawFile {
 public:
 	const char* filepath;
@@ -216,8 +294,9 @@ public:
 
 	point* points;
 	glm::vec4 texture[256];
-	unsigned int length;
+	unsigned int points_length;
 	float s_max, s_min;
+	unsigned int tex_length;
 
 	TransferFunction(const char* filepath) {
 		/*
@@ -242,6 +321,8 @@ public:
 		* 255 1 1 1 1
 		*/
 		{
+			this->tex_length = 256;
+
 			std::ifstream my_file;
 			my_file.open(filepath, std::ios::in);
 			if (!my_file) {
@@ -251,15 +332,15 @@ public:
 
 			float a, b, c, d;
 
-			my_file >> this->length;
+			my_file >> this->points_length;
 
-			points = (point*)malloc(this->length * sizeof(point));
+			points = (point*)malloc(this->points_length * sizeof(point));
 
 			// Parse points, and record max & min scalar values
 			this->s_min = 255;
 			this->s_max = 0;
 			char newline;
-			for (int i = 0; i < this->length; i++) {
+			for (int i = 0; i < this->points_length; i++) {
 				my_file >> points[i].scalar >> points[i].color.r >> points[i].color.g >> 
 											   points[i].color.b >> points[i].color.a;
 				if (points[i].scalar < this->s_min) {
@@ -286,7 +367,7 @@ public:
 		int point_iterator = 0;
 
 		assert(this->points[0].scalar == 0);
-		assert(this->points[this->length - 1].scalar == 255);
+		assert(this->points[this->points_length - 1].scalar == 255);
 
 		for (int i = 0; i < 256; i++) {
 			if (this->points[point_iterator].scalar == i) {
@@ -805,16 +886,10 @@ private:
 	}
 };
 
-GLuint ms_vao;
-GLuint ms_trimesh_vbo;
-GLuint ms_isoline_vbo;
-GLuint mc_isomesh_vbo;
-GLuint mc_normal_texbuf;
+
 
 class Buffer {
 public:
-
-
 	Buffer(trimesh* gridSlice, isoline* isoLine, mc_trimesh* isomesh) {
 		glGenVertexArrays(1, &ms_vao);
 		glBindVertexArray(ms_vao);
@@ -822,10 +897,18 @@ public:
 		glGenBuffers(1, &ms_trimesh_vbo);
 		glGenBuffers(1, &ms_isoline_vbo);
 		glGenBuffers(1, &mc_isomesh_vbo);
+		
 
 		init_trimesh(gridSlice);
 		init_isomesh(isomesh);
 		init_isoLine(isoLine);
+	}
+
+	Buffer(trimesh_verts* mesh) {
+		glGenVertexArrays(1, &rm_vao);
+		glBindVertexArray(rm_vao);
+		glGenBuffers(1, &rm_surrogate_plane_vbo);
+		init_trimesh_verts(mesh);
 	}
 
 	void init_normal_texture(glm::vec3* data, int depth, int height, int width) {
@@ -849,6 +932,51 @@ public:
 		//glBindTexture(GL_TEXTURE_3D, mc_normal_texbuf);
 		//glGetTexImage(GL_TEXTURE_3D, 0, GL_RGB, GL_FLOAT, dbgImg);
 
+	}
+
+	void init_volume_texture(GLfloat* data, int depth, int height, int width) {
+		// Loads volume dataset into a 3D texture
+		glActiveTexture(GL_TEXTURE0);
+		glGenTextures(1, &rm_volume_data_texbuf);
+		glEnable(GL_TEXTURE_3D);
+		glBindTextureUnit(0, rm_volume_data_texbuf);
+		glBindTexture(GL_TEXTURE_3D, rm_volume_data_texbuf);
+		glTexImage3D(GL_TEXTURE_3D, 0, GL_R32F, width, height, depth, 0, GL_RED, GL_FLOAT, data);
+		glGenerateMipmap(GL_TEXTURE_3D);
+		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+		//bool texactive = glIsTexture(rm_volume_data_texbuf);
+
+		//GLfloat* dbgImg = (GLfloat*)malloc(depth * height * width * sizeof(GLfloat));
+
+		//glBindTexture(GL_TEXTURE_3D, rm_volume_data_texbuf);
+		//glGetTexImage(GL_TEXTURE_3D, 0, GL_RED, GL_FLOAT, dbgImg);
+	}
+
+	void init_tf_texture(glm::vec4* data, unsigned int length) {
+		// Loads transfer function color values into 1D texture
+		glActiveTexture(GL_TEXTURE1);
+		glGenTextures(1, &rm_transfer_func_texbuf);
+		glEnable(GL_TEXTURE_1D);
+		glBindTextureUnit(1, rm_transfer_func_texbuf);
+		glBindTexture(GL_TEXTURE_1D, rm_transfer_func_texbuf);
+		glTexImage1D(GL_TEXTURE_1D, 0, GL_RGBA32F, length, 0, GL_RGBA, GL_FLOAT, data);
+		glGenerateMipmap(GL_TEXTURE_1D);
+		glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+		glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+		glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_1D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+		//bool texactive = glIsTexture(rm_transfer_func_texbuf);
+
+		//glm::vec4* dbgImg = (glm::vec4*)malloc(length * sizeof(glm::vec4));
+
+		//glBindTexture(GL_TEXTURE_1D, rm_transfer_func_texbuf);
+		//glGetTexImage(GL_TEXTURE_1D, 0, GL_RGBA, GL_FLOAT, dbgImg);
+		//int x = 0;
 	}
 
 	static void reset_trimesh_ptrs() {
@@ -882,6 +1010,12 @@ public:
 		glVertexAttribPointer(clr, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void*)(3 * sizeof(float)));
 	}
 
+	static void reset_rm_trimesh_ptrs() {
+		GLuint loc = glGetAttribLocation(g_ProgramID, "vPosition");
+		glEnableVertexAttribArray(loc);
+		glVertexAttribPointer(loc, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void*)0);
+	}
+
 	static void init_trimesh(trimesh* gridSlice) {
 		glBindBuffer(GL_ARRAY_BUFFER, ms_trimesh_vbo);
 		glBufferData(GL_ARRAY_BUFFER, gridSlice->size, gridSlice->triangles, GL_STATIC_DRAW);
@@ -896,6 +1030,11 @@ public:
 		// Initialize isoline buffer
 		glBindBuffer(GL_ARRAY_BUFFER, ms_isoline_vbo);
 		glBufferData(GL_ARRAY_BUFFER, isoLine->size, isoLine->lines, GL_STATIC_DRAW);
+	}
+
+	static void init_trimesh_verts(trimesh_verts* verts) {
+		glBindBuffer(GL_ARRAY_BUFFER, rm_surrogate_plane_vbo);
+		glBufferData(GL_ARRAY_BUFFER, verts->size, verts->triangles, GL_STATIC_DRAW);
 	}
 };
 
@@ -916,17 +1055,17 @@ public:
 
 	App() {
 
-		const char foot[] = "./Data/CT-Foot_256x256x256_8bit.raw";
-		const char engine[] = "./Data/Engine-CT_256x256x256_8bit.raw";
-		const char tooth[] = "./Data/tooth_103x94x161_uint8.raw";  // width x height x depth
+		static const char foot[] = "./Data/CT-Foot_256x256x256_8bit.raw";
+		static const char engine[] = "./Data/Engine-CT_256x256x256_8bit.raw";
+		static const char tooth[] = "./Data/tooth_103x94x161_uint8.raw";  // width x height x depth
 
 		this->tf = new TransferFunction("./Data/TransferFunc.txt");
 
 		this->files[0] = new RawFile(foot, 256, 256, 256);
 		this->files[1] = new RawFile(engine, 256, 256, 256);
-		this->files[3] = new RawFile(tooth, 161, 94, 103);
+		this->files[2] = new RawFile(tooth, 161, 94, 103);
 
-		grid = new UniformGrid(this->files[3]);
+		grid = new UniformGrid(this->files[2]);
 		grid->generateTriMesh(&gridMesh, SLICE);
 		grid->MarchSquares(&isoLineMesh, SLICE, g_isovalue);
 		grid->MarchCubes(&isomesh, g_isovalue);
@@ -978,10 +1117,54 @@ public:
 			myShaderWrap = CShader("..\\shaders\\vertMarchingSquares.glsl", "..\\shaders\\fragMarchingSquares.glsl");
 		}
 
+		if (RAYMARCHING == 1) {
+			myShaderWrap = CShader("..\\shaders\\vertRaymarching.glsl", "..\\shaders\\fragRaymarching.glsl");
+		}
+
 
 		g_ProgramID = myShaderWrap.getProgram();
 
 		myShaderWrap.use();
+	}
+
+	void run_raymarching() {
+		g_modelMTX = glm::translate(g_modelMTX, glm::vec3(-.5, -.5, 0));
+		Plane* rm_surrogate_plane = new Plane(glm::vec2(1, 1), glm::vec2(SCR_WIDTH-1, SCR_HEIGHT-1), glm::vec3(0,0,1), glm::vec3(0,1,0), glm::vec3(0,0,0)); // surrogate plane for raymarching
+		trimesh_verts rm_surrogate_mesh = rm_surrogate_plane->getUncoloredMesh();
+		Buffer* rm_buffer = new Buffer(&rm_surrogate_mesh);
+
+		//rm_buffer->init_volume_texture(this->grid->samples, this->grid->sampleDim.z, this->grid->sampleDim.y, this->grid->sampleDim.x);
+		rm_buffer->init_tf_texture(this->tf->texture, this->tf->tex_length);
+
+		while (!glfwWindowShouldClose(window))
+		{
+			glClearColor(0.0f, 0.4f, 0.6f, 1.0f);
+			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+
+			// get uniform locations & set uniforms in shader program and pass the model/view/proj matrices to shader
+			GLuint M_loc = glGetUniformLocation(g_ProgramID, "model");
+			GLuint V_loc = glGetUniformLocation(g_ProgramID, "view");
+			GLuint P_loc = glGetUniformLocation(g_ProgramID, "proj");
+
+			glUniformMatrix4fv(M_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_modelMTX);
+			glUniformMatrix4fv(V_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_viewMTX);
+			glUniformMatrix4fv(P_loc, (GLsizei)1, (GLboolean)false, (const GLfloat*)&g_projMTX);
+
+			glUniform1i(glGetUniformLocation(g_ProgramID, "tex0"), GL_TEXTURE0);
+			glUniform1i(glGetUniformLocation(g_ProgramID, "tf"), GL_TEXTURE1);
+
+			glBindVertexArray(rm_vao);
+			glBindBuffer(GL_ARRAY_BUFFER, rm_surrogate_plane_vbo);
+			rm_buffer->reset_rm_trimesh_ptrs();
+			glDrawArrays(GL_TRIANGLES, 0, rm_surrogate_mesh.size);
+			glBindVertexArray(0);
+			glFlush();
+
+			glfwSwapBuffers(window);
+
+			glfwPollEvents();
+		}
 	}
 
 	void run_marching_squares() {
@@ -1277,13 +1460,7 @@ int main(int argc, char** argv)
 
 	app->init_shaders();
 
-	// main render loop
-	if (SQUARES_OR_CUBES == 0) {
-		app->run_marching_squares();
-	}
-	else {
-		app->run_marching_cubes();
-	}
+	app->run_raymarching();
 
 	glfwTerminate();
 	return 0;
