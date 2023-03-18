@@ -6,12 +6,18 @@
 #define RAYMARCHING 1       // 1 - Run raymarching alg. <<< Overrides SQUARES_OR_CUBES when RAYMARCHING is 1
 
 // Marching squares specific
-#define HOST_OR_GPU_TEX 1   // 0 - HOST | 1 - GPU
 #define SLICE 100
 #define ISO_VAL_DEFAULT 0.5
-#define RAY_FUNC (GLint)0        // 0 - MIP, 1 - XRAY, 2 - ISOSURFACE, 3 - FRONT-TO-BACK COMPOSITING
-#define RAY_STEPS (GLfloat)100.0 // Number of steps for ray to take through the volume
-#define DATASET 4 // 0 - foot, 1 - engine, 2 - tooth, 3 - spheres, 4 - head
+
+// Marching cubes specific
+#define HOST_OR_GPU_TEX 1   // normal vector 0 - HOST | 1 - GPU
+
+// Marching rays specific
+#define RAY_FUNC (GLint)3        // 0 - MIP, 1 - XRAY, 2 - ISOSURFACE, 3 - FRONT-TO-BACK COMPOSITING
+#define RAY_STEPS (GLfloat)200.0 // Number of steps for ray to take through the volume
+#define RAY_START (GLfloat)0.0   // Offset the ray starting position
+#define RAY_END   (GLfloat)1.0   // End ray early
+#define DATASET 2                // 0 - foot, 1 - engine, 2 - tooth, 3 - spheres, 4 - head
 
 // core GL helper libs
 #include <glew.h>
@@ -102,7 +108,7 @@ glm::mat4 g_viewMTX = glm::lookAt(g_eyePosCartesian, g_look_at_point, g_up_vecto
 glm::mat4 g_modelMTX(1.0f);
 
 // Projection matrix initialized as identity
-glm::mat4 g_projMTX = glm::ortho<GLfloat>(-1, 1, -1, 1, -1, 3);
+glm::mat4 g_projMTX = glm::ortho<GLfloat>(-0.5, 0.5, -0.5, 0.5, -1, 3);
 // Normal transform
 glm::mat3 g_normalTransform = glm::inverseTranspose(glm::mat3(g_viewMTX * g_modelMTX));
 
@@ -363,6 +369,7 @@ public:
 		create_texture();
 	}
 
+private:
 	void create_texture() {
 		/*
 		* Generates a texture representing the transfer function f : {s} -> {r, g, b, a}
@@ -388,8 +395,6 @@ public:
 			}
 			
 		}
-
-		int x = 0;
 	}
 };
 
@@ -643,6 +648,56 @@ public:
 		isomesh->triangles = (mc_triangle*)realloc(isomesh->triangles, isomesh->size);
 	}
 
+	void histogram_samples() {
+		
+		
+		// initialize histogram bins to 0
+		int histogram[50];
+		for (int i = 0; i < 50; i++) {
+			histogram[i] = 0;
+		}
+
+		// iterate over each sample and accumulate bins
+		for (int slice = 0; slice < pointDim.z; slice++) {
+			for (int row = 0; row < pointDim.y; row++) {
+				for (int col = 0; col < pointDim.x; col++) {
+					GLfloat val = this->samples[slice * pointDim.y * pointDim.x + row * pointDim.x + col];
+					if (val < 0) val = 0;
+					if (val > 0.999) {
+						val = 0.999;
+					}
+					int bin = (int)glm::floor(val * 50.f);
+					if (bin < 0 || bin > 49) {
+						printf("Bin %d out of bounds\n", bin);
+					}
+					assert(bin < 50 && bin >= 0);
+
+					histogram[bin]++;
+				}
+			}
+		}
+
+		// print distribution
+		printf("Histogram of scalar values---\n");
+		for (int i = 0; i < 50; i++) {
+			printf("Bin: %d Count: %d\n", i, histogram[i]);
+		}
+
+		// compute derivative by backwards finite-difference
+		printf("Histogram gradient---\n");
+		for (int i = 0; i < 50; i++) {
+			int tmp1, tmp2;
+			if (i == 0) {
+				tmp1 = 0;
+			}
+			else {
+				tmp1 = histogram[i - 1];
+			}
+			tmp2 = histogram[i];
+			printf("Bin: %d Gradient: %d\n", i, tmp2 - tmp1);
+		}
+	}
+
 private:
 	void loadRaw(RawFile* fhand) {
 		DDSLoader* ddsLoad = new DDSLoader();
@@ -655,7 +710,7 @@ private:
 
 		uint8_t min;
 		uint8_t max;
-		findSliceExtrema(SLICE, rawData, &min, &max);
+		findVolumeExtrema(rawData, &min, &max);
 
 		// Copy and normalize coordinates and sample values
 		for (int slice = 0; slice < this->pointDim.z; slice++) {
@@ -690,6 +745,25 @@ private:
 				}
 				else if (tmp > *max) {
 					*max = tmp;
+				}
+			}
+		}
+	}
+
+	void findVolumeExtrema(uint8_t* rawData, uint8_t* min, uint8_t* max) {
+		*min = 0xFF;
+		*max = 0;
+		int slice_offset = this->pointDim.y * this->pointDim.x;
+		for (int slice = 0; slice < this->pointDim.z; slice++) {
+			for (int row = 0; row < this->pointDim.y; row++) {
+				for (int col = 0; col < this->pointDim.x; col++) {
+					uint8_t tmp = rawData[slice * slice_offset + row * this->pointDim.x + col];
+					if (tmp < *min) {
+						*min = tmp;
+					}
+					else if (tmp > *max) {
+						*max = tmp;
+					}
 				}
 			}
 		}
@@ -922,7 +996,7 @@ public:
 	}
 
 	void init_normal_texture(glm::vec3* data, int depth, int height, int width) {
-		glActiveTexture(GL_TEXTURE0);
+		glActiveTexture(GL_TEXTURE3);
 		glGenTextures(1, &mc_normal_texbuf);
 		glEnable(GL_TEXTURE_3D);
 		glBindTextureUnit(0, mc_normal_texbuf);
@@ -1064,33 +1138,41 @@ public:
 	GLFWwindow* window;  // encapsulates both window and context
 
 	App() {
-
+		// Load filenames and dimensions into RawFile objects for easy switching
 		static const char foot[] = "./Data/CT-Foot_256x256x256_8bit.raw";
 		static const char engine[] = "./Data/Engine-CT_256x256x256_8bit.raw";
 		static const char tooth[] = "./Data/tooth_103x94x161_uint8.raw";  // width x height x depth
 		static const char spheres[] = "./Data/spheresymm_vol_129x129x129_uint8.raw";
 		static const char head[] = "./Data/MRI-Head_256x256x256_8bit.raw";
-
-		this->tf = new TransferFunction("./Data/TransferFunc.txt");
-
 		this->files[0] = new RawFile(foot, 256, 256, 256);
 		this->files[1] = new RawFile(engine, 256, 256, 256);
 		this->files[2] = new RawFile(tooth, 161, 94, 103);
 		this->files[3] = new RawFile(spheres, 129, 129, 129);
 		this->files[4] = new RawFile(head, 256, 256, 256);
 
+		// Load transfer function from file
+		this->tf = new TransferFunction("./Data/TransferFuncFoot.txt");
+
+		// Build uniform grid from the selected dataset
 		grid = new UniformGrid(this->files[DATASET]);
+
+		// Create marching squares geometry (TODO: move out of class constructor)
 		grid->generateTriMesh(&gridMesh, SLICE);
 		grid->MarchSquares(&isoLineMesh, SLICE, g_isovalue);
+
+		// Create marching cubes geometry (TODO: move out of class constructor)
 		grid->MarchCubes(&isomesh, g_isovalue);
 
+		// GLFW initialize window
 		init_window();
 
 		glEnable(GL_DEPTH_TEST);
 		glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
 
-		// Create buffer
+		// Create Buffer object to load mesh data into vbos
 		this->buffer = new Buffer(&gridMesh, &isoLineMesh, &isomesh);
+
+		// Bind 3D normal texture to texture object
 		this->buffer->init_normal_texture(grid->normals, grid->pointDim.z, grid->pointDim.y, grid->pointDim.x);
 	}
 
@@ -1103,7 +1185,7 @@ public:
 		glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 4);
 		glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
-		window = glfwCreateWindow(SCR_WIDTH, SCR_HEIGHT, "HW5", NULL, NULL);
+		window = glfwCreateWindow(SCR_WIDTH, SCR_HEIGHT, "HW6", NULL, NULL);
 		if (NULL == window)
 		{
 			fprintf(stderr, "Failed to create GLFW window.\n");
@@ -1125,7 +1207,7 @@ public:
 
 	void init_shaders()
 	{
-		CShader myShaderWrap("..\\shaders\\vertMarchingCubes.glsl", "..\\shaders\\fragMarchingCubes.glsl");
+		CShader myShaderWrap("..\\shaders\\vertMarchingCubes_rm.glsl", "..\\shaders\\fragMarchingCubes.glsl");
 
 		if (SQUARES_OR_CUBES == 0) {
 			myShaderWrap = CShader("..\\shaders\\vertMarchingSquares.glsl", "..\\shaders\\fragMarchingSquares.glsl");
@@ -1142,15 +1224,31 @@ public:
 	}
 
 	void run_raymarching() {
+		// Shift view to middle of the viewport
 		g_modelMTX = glm::translate(g_modelMTX, glm::vec3(-.5, -.5, 0));
+
+		// Create a surrogate mesh to render RGBA values from ray function
 		Plane* rm_surrogate_plane = new Plane(glm::vec2(1, 1), glm::vec2(SCR_WIDTH-1, SCR_HEIGHT-1), glm::vec3(0,0,1), glm::vec3(0,1,0), glm::vec3(0,0,0)); // surrogate plane for raymarching
+
+		// Get the triangulated mesh of the surrogate plane
 		trimesh_verts rm_surrogate_mesh = rm_surrogate_plane->getUncoloredMesh();
+
+		// New buffer object to load the surrogate mesh into vbo
 		Buffer* rm_buffer = new Buffer(&rm_surrogate_mesh);
 
+		// Bind the sample data to a new 3D texture
 		rm_buffer->init_volume_texture(this->grid->samples, this->grid->sampleDim.z, this->grid->sampleDim.y, this->grid->sampleDim.x);
+
+		// Creates a histogram of sample values, computes the derivative, and prints results
+		this->grid->histogram_samples();
+
+		// Load transfer function from file
 		rm_buffer->init_tf_texture(this->tf->texture, this->tf->tex_length);
 
+		// Direction for ray to march in fragment shader
 		glm::vec3 ray_direction = glm::vec3(0, 0, 1); // march in +z direction w.r.t. 3D volume texture coords
+
+		// Initialize isovalue accoridng to specified default
 		float isoval = ISO_VAL_DEFAULT;
 
 		while (!glfwWindowShouldClose(window))
@@ -1159,18 +1257,33 @@ public:
 			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
-			// get uniform locations & set uniforms in shader program and pass the model/view/proj matrices to shader
+			// MVP transforms
 			glUniformMatrix4fv(glGetUniformLocation(g_ProgramID, "model"), GL_ONE, GL_FALSE, glm::value_ptr(g_modelMTX));
 			glUniformMatrix4fv(glGetUniformLocation(g_ProgramID, "view"), GL_ONE, GL_FALSE, glm::value_ptr(g_viewMTX));
 			glUniformMatrix4fv(glGetUniformLocation(g_ProgramID, "proj"), GL_ONE, GL_FALSE, glm::value_ptr(g_projMTX));
+
+			// Phong shading parameters
+			glUniformMatrix3fv(glGetUniformLocation(g_ProgramID, "normalTransform"), GL_ONE, GL_FALSE, glm::value_ptr(g_normalTransform));
+			glUniform3fv(glGetUniformLocation(g_ProgramID, "globalAmbient"), 1, glm::value_ptr(g_ambient));
+			glUniform1fv(glGetUniformLocation(g_ProgramID, "shininess"), 1, &g_shininess);
+			glUniform3fv(glGetUniformLocation(g_ProgramID, "pointLightLocation"), 1, glm::value_ptr(g_pointLightCartesian));
+			glUniform3fv(glGetUniformLocation(g_ProgramID, "pointLightColor"), 1, glm::value_ptr(g_pointLightColor));
+			glUniform3fv(glGetUniformLocation(g_ProgramID, "eyePosition"), 1, glm::value_ptr(g_eyePosCartesian));
+
+			// Ray marching parameters
 			glUniform1i(glGetUniformLocation(g_ProgramID, "ray_func"), RAY_FUNC);
-			glUniform1f(glGetUniformLocation(g_ProgramID, "step_size"), 1.f / RAY_STEPS);
+			glUniform1f(glGetUniformLocation(g_ProgramID, "step_size"), (RAY_END - RAY_START) / RAY_STEPS);
 			glUniform3fv(glGetUniformLocation(g_ProgramID, "ray_dir"), 1, glm::value_ptr(ray_direction));
 			glUniform1f(glGetUniformLocation(g_ProgramID, "iso_val"), isoval);
-
-			glUniform1i(glGetUniformLocation(g_ProgramID, "tex0"), GL_TEXTURE0);
+			glUniform1f(glGetUniformLocation(g_ProgramID, "ray_start"), RAY_START);
+			glUniform1f(glGetUniformLocation(g_ProgramID, "ray_end"), RAY_END);
+			
+			// Textures
+			glUniform1i(glGetUniformLocation(g_ProgramID, "volume_texture"), GL_TEXTURE0);
+			glUniform1i(glGetUniformLocation(g_ProgramID, "normal_texture"), GL_TEXTURE3);
 			glUniform1i(glGetUniformLocation(g_ProgramID, "tf"), GL_TEXTURE1);
 
+			// Bind surrogate mesh, and render
 			glBindVertexArray(rm_vao);
 			glBindBuffer(GL_ARRAY_BUFFER, rm_surrogate_plane_vbo);
 			rm_buffer->reset_rm_trimesh_ptrs();
@@ -1269,13 +1382,13 @@ public:
 			glm::vec3 datadim(this->grid->pointDim.x, this->grid->pointDim.y, this->grid->pointDim.z);
 			glUniform3fv(glGetUniformLocation(g_ProgramID, "dataDim"), 1, glm::value_ptr(datadim));
 
-			glUniform1i(glGetUniformLocation(g_ProgramID, "tex0"), GL_TEXTURE0);
+			glUniform1i(glGetUniformLocation(g_ProgramID, "normal_texture"), GL_TEXTURE3);
 
 			glBindVertexArray(ms_vao);
 			glBindBuffer(GL_ARRAY_BUFFER, mc_isomesh_vbo);
 			buffer->reset_mc_trimesh_ptrs();
 
-			glActiveTexture(GL_TEXTURE0);
+			glActiveTexture(GL_TEXTURE3);
 			glBindTexture(GL_TEXTURE_3D, mc_normal_texbuf);
 			glDrawArrays(GL_TRIANGLES, 0, isomesh.size);
 
