@@ -17,7 +17,7 @@
 #define RAY_STEPS (GLfloat)200.0 // Number of steps for ray to take through the volume
 #define RAY_START (GLfloat)0.0   // Offset the ray starting position
 #define RAY_END   (GLfloat)1.0   // End ray early
-#define DATASET 2                // 0 - foot, 1 - engine, 2 - tooth, 3 - spheres, 4 - head
+#define DATASET 4                // 0 - foot, 1 - engine, 2 - tooth, 3 - spheres, 4 - head
 
 // core GL helper libs
 #include <glew.h>
@@ -1151,7 +1151,7 @@ public:
 		this->files[4] = new RawFile(head, 256, 256, 256);
 
 		// Load transfer function from file
-		this->tf = new TransferFunction("./Data/TransferFuncFoot.txt");
+		this->tf = new TransferFunction("./Data/TransferFunc.txt");
 
 		// Build uniform grid from the selected dataset
 		grid = new UniformGrid(this->files[DATASET]);
